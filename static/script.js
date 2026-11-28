@@ -1332,9 +1332,71 @@ async function updateSummary(pageIndex, step) {
         if (box) box.outerHTML = overviewHTML();
         updateGlossaryPanel();
         saveProgress(pageIndex); // persist newly-learned glossary terms right away
+
+        // Get a head start on the next page now that its context (the
+        // summary it'll actually be written against) is finally settled —
+        // by the time the reader finishes this page and taps Next, there's
+        // a good chance it's already sitting in cache, ready instantly.
+        prefetchNextStep(pageIndex);
       }
     }
   } catch { /* fail silently — summary is nice-to-have, not critical */ }
+}
+
+// Quietly generates the next step's explanation in the background and drops
+// it straight into state.cache under the same key loadPage() would use —
+// it never touches anything visible, so a failed or superseded prefetch is
+// completely harmless; Next just falls back to loading normally.
+async function prefetchNextStep(fromIndex) {
+  const currentStep = getForwardStep(fromIndex);
+  const nextIndex = currentStep[currentStep.length - 1] + 1;
+  if (nextIndex >= state.pages.length) return; // already on the last page
+
+  const nextStep = getForwardStep(nextIndex);
+  const key = `${nextIndex}-${state.pagesPerStep}-${state.mode}-${state.language}`;
+  if (state.cache[key]) return; // already have it, nothing to do
+
+  const contentIdAtStart = state.contentId;
+  try {
+    const res = await fetch('/explain', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({
+        content_id:   state.contentId,
+        page_indices: nextStep,
+        mode:         state.mode,
+        summary:      state.summary,
+        language:     state.language,
+        glossary:     state.glossary,
+      }),
+    });
+    if (!res.ok) return;
+
+    const reader  = res.body.getReader();
+    const decoder = new TextDecoder();
+    let accumulated = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      for (const line of decoder.decode(value).split('\n')) {
+        if (!line.startsWith('data: ')) continue;
+        const payload = line.slice(6);
+        if (payload === '[DONE]') break;
+        try {
+          const obj = JSON.parse(payload);
+          if (obj.error) return; // don't cache a failed generation
+          accumulated += obj.text;
+        } catch { /* ignore partial JSON */ }
+      }
+    }
+
+    // Don't store a prefetch for a book the reader has since moved away
+    // from (e.g. opened a different one from the library mid-fetch), and
+    // don't clobber a real page load that got there first.
+    if (state.contentId === contentIdAtStart && !state.cache[key]) {
+      state.cache[key] = accumulated;
+    }
+  } catch { /* best-effort — a failed prefetch just means Next loads normally */ }
 }
 
 function render(markdown) {

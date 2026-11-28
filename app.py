@@ -108,6 +108,13 @@ def ensure_progress_table():
             # book just has no front-matter pages to skip).
             cur.execute("ALTER TABLE reading_progress ADD COLUMN IF NOT EXISTS overview TEXT")
             cur.execute("ALTER TABLE reading_progress ADD COLUMN IF NOT EXISTS skip_indices JSONB")
+            # Caching the fully-split-into-pages result too means reopening a
+            # book skips re-parsing the raw file from scratch every time —
+            # the slow part for a large book, not just the two Claude calls
+            # above. NULL means "not cached yet" (an older library entry, or
+            # one saved before this existed) — falls back to re-extracting
+            # once, then this gets filled in so every open after that is fast.
+            cur.execute("ALTER TABLE reading_progress ADD COLUMN IF NOT EXISTS pages JSONB")
     except Exception:
         pass
     finally:
@@ -125,11 +132,13 @@ MAX_LIBRARY_FILE_BYTES = 25 * 1024 * 1024
 
 def save_file_to_library(content_hash: str, title: str, filename: str | None,
                           suffix: str | None, file_bytes: bytes | None, original_url: str | None,
-                          overview: str | None = None, skip_indices: list | None = None) -> bool:
+                          overview: str | None = None, skip_indices: list | None = None,
+                          pages: list | None = None) -> bool:
     """Best-effort, like save_progress — never blocks or breaks the upload
     itself if the database is unavailable or the file's too large. Caching
-    the overview and skip-indices here means reopening this book from the
-    library later skips both of the slow Claude calls entirely."""
+    the overview, skip-indices, and the fully-split pages here means
+    reopening this book from the library later skips both of the slow
+    Claude calls AND re-parsing the raw file from scratch."""
     if file_bytes is not None and len(file_bytes) > MAX_LIBRARY_FILE_BYTES:
         return False
     conn = get_db_connection()
@@ -139,15 +148,17 @@ def save_file_to_library(content_hash: str, title: str, filename: str | None,
         with conn, conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO reading_progress
-                    (content_hash, title, filename, suffix, file_bytes, original_url, overview, skip_indices, updated_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now())
+                    (content_hash, title, filename, suffix, file_bytes, original_url, overview, skip_indices, pages, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, now())
                 ON CONFLICT (content_hash) DO UPDATE
                 SET title = EXCLUDED.title, filename = EXCLUDED.filename, suffix = EXCLUDED.suffix,
                     file_bytes = EXCLUDED.file_bytes, original_url = EXCLUDED.original_url,
-                    overview = EXCLUDED.overview, skip_indices = EXCLUDED.skip_indices, updated_at = now()
+                    overview = EXCLUDED.overview, skip_indices = EXCLUDED.skip_indices,
+                    pages = EXCLUDED.pages, updated_at = now()
             """, (
                 content_hash, title, filename, suffix, file_bytes, original_url,
                 overview, json.dumps(skip_indices) if skip_indices is not None else None,
+                json.dumps(pages) if pages is not None else None,
             ))
         return True
     except Exception:
@@ -195,7 +206,7 @@ def load_library_file(content_hash: str):
     try:
         with conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT title, filename, suffix, file_bytes, original_url, overview, skip_indices "
+                "SELECT title, filename, suffix, file_bytes, original_url, overview, skip_indices, pages "
                 "FROM reading_progress WHERE content_hash = %s",
                 (content_hash,),
             )
@@ -208,6 +219,7 @@ def load_library_file(content_hash: str):
                 "original_url": row[4],
                 "overview": row[5],
                 "skip_indices": row[6],  # already a parsed list (JSONB) — None means "not cached yet"
+                "pages": row[7],         # already a parsed list (JSONB) — None means "not cached yet"
             }
     except Exception:
         return None
@@ -756,64 +768,73 @@ def build_system_prompt(mode: str, num_pages: int, lang_name: str, checkpoint: b
 async def build_content_from_bytes(
     raw: bytes, suffix: str, title: str, language: str,
     cached_overview: str | None = None, cached_skip_indices: list | None = None,
-) -> tuple[dict, str, str, list]:
+    cached_pages: list | None = None,
+) -> tuple[dict, str, str, list, list]:
     """Shared by /upload (a fresh file) and /library/open (reopening a
     previously saved one) — turns raw file bytes into the same response
     shape the frontend expects either way. When cached_overview /
     cached_skip_indices are given (a book reopened from the library that's
     been opened before), both of the slow Claude calls are skipped entirely
-    in favor of the already-known answer. Returns (response, content_hash,
-    overview, skip_indices) — the latter two so a fresh computation gets
-    cached by the caller for next time."""
-    if suffix == ".pdf":
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-            tmp.write(raw)
-            tmp_path = tmp.name
-        try:
-            pages = await asyncio.to_thread(extract_pdf_pages, tmp_path)
-        except Exception as e:
-            raise HTTPException(500, f"Could not parse PDF: {e}")
-        finally:
-            os.unlink(tmp_path)
-
-    elif suffix in {".cbr", ".cbz"}:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp.write(raw)
-            tmp_path = tmp.name
-        try:
-            pages = await asyncio.to_thread(extract_comic_pages, tmp_path)
-        except Exception as e:
-            raise HTTPException(500, f"Could not parse comic file: {e}")
-        finally:
-            os.unlink(tmp_path)
-
-    else:
-        text = raw.decode("utf-8", errors="ignore")
-        pages = await asyncio.to_thread(extract_text_pages, text)
-    if not pages:
-        raise HTTPException(400, "No readable content found.")
-
+    in favor of the already-known answer. When cached_pages is also given,
+    the raw file isn't re-parsed into pages at all — the single biggest cost
+    on a large book, and the main reason reopening one used to feel slow
+    even with the two calls above already cached. Returns (response,
+    content_hash, overview, skip_indices, pages) — the last three so a fresh
+    computation gets cached by the caller for next time."""
     is_comic = suffix in {".cbr", ".cbz"}
 
-    if cached_overview is not None:
-        overview = cached_overview
+    if cached_pages is not None:
+        pages = cached_pages
+        overview = cached_overview or ""
+        skip_indices = {p["index"] for p in pages if p.get("skip")}
     else:
-        try:
-            overview = await asyncio.to_thread(generate_book_overview, pages, language)
-        except Exception:
-            overview = ""
+        if suffix == ".pdf":
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                tmp.write(raw)
+                tmp_path = tmp.name
+            try:
+                pages = await asyncio.to_thread(extract_pdf_pages, tmp_path)
+            except Exception as e:
+                raise HTTPException(500, f"Could not parse PDF: {e}")
+            finally:
+                os.unlink(tmp_path)
 
-    if cached_skip_indices is not None:
-        skip_indices = set(cached_skip_indices)
-    elif is_comic:
-        skip_indices = set()
-    else:
-        try:
-            skip_indices = await asyncio.to_thread(classify_front_matter, pages)
-        except Exception:
+        elif is_comic:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp.write(raw)
+                tmp_path = tmp.name
+            try:
+                pages = await asyncio.to_thread(extract_comic_pages, tmp_path)
+            except Exception as e:
+                raise HTTPException(500, f"Could not parse comic file: {e}")
+            finally:
+                os.unlink(tmp_path)
+
+        else:
+            text = raw.decode("utf-8", errors="ignore")
+            pages = await asyncio.to_thread(extract_text_pages, text)
+        if not pages:
+            raise HTTPException(400, "No readable content found.")
+
+        if cached_overview is not None:
+            overview = cached_overview
+        else:
+            try:
+                overview = await asyncio.to_thread(generate_book_overview, pages, language)
+            except Exception:
+                overview = ""
+
+        if cached_skip_indices is not None:
+            skip_indices = set(cached_skip_indices)
+        elif is_comic:
             skip_indices = set()
-    for p in pages:
-        p["skip"] = p["index"] in skip_indices
+        else:
+            try:
+                skip_indices = await asyncio.to_thread(classify_front_matter, pages)
+            except Exception:
+                skip_indices = set()
+        for p in pages:
+            p["skip"] = p["index"] in skip_indices
 
     content_id = str(uuid.uuid4())
     content_hash = hashlib.sha256(raw).hexdigest()
@@ -846,7 +867,7 @@ async def build_content_from_bytes(
             for p in pages
         ],
     }
-    return response, content_hash, overview, sorted(skip_indices)
+    return response, content_hash, overview, sorted(skip_indices), pages
 
 
 @app.post("/upload")
@@ -856,9 +877,10 @@ async def upload_file(file: UploadFile = File(...), language: str = Form("englis
         raise HTTPException(400, f"Unsupported type '{suffix}'. Upload PDF, TXT, MD, CBR, or CBZ.")
 
     raw = await file.read()
-    response, content_hash, overview, skip_indices = await build_content_from_bytes(raw, suffix, file.filename, language)
+    response, content_hash, overview, skip_indices, pages = await build_content_from_bytes(raw, suffix, file.filename, language)
     await asyncio.to_thread(
-        save_file_to_library, content_hash, file.filename, file.filename, suffix, raw, None, overview, skip_indices
+        save_file_to_library, content_hash, file.filename, file.filename, suffix, raw, None,
+        overview, skip_indices, pages,
     )
     return response
 
@@ -986,10 +1008,19 @@ async def open_from_library(req: LibraryOpenRequest):
 
     if record["file_bytes"] is not None:
         title = record["filename"] or record["title"] or "Untitled"
-        response, _, _, _ = await build_content_from_bytes(
+        response, content_hash, overview, skip_indices, pages = await build_content_from_bytes(
             record["file_bytes"], record["suffix"] or ".txt", title, req.language,
             cached_overview=record["overview"], cached_skip_indices=record["skip_indices"],
+            cached_pages=record["pages"],
         )
+        if record["pages"] is None:
+            # First reopen since page-caching existed for this book — now
+            # that the breakdown's been computed, save it so every reopen
+            # after this one skips re-parsing the file entirely.
+            await asyncio.to_thread(
+                save_file_to_library, content_hash, title, record["filename"], record["suffix"],
+                record["file_bytes"], None, overview, skip_indices, pages,
+            )
         return response
     if record["original_url"]:
         response, _, _, _, _ = await build_content_from_url(
