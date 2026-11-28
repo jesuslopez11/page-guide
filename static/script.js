@@ -287,10 +287,14 @@ function speakFromWordBrowser(btn, startWordIndex, onEnd) {
     // playback entirely) may have taken over during that short delay.
     if (activeBtn !== btn) return;
     speechSynthesis.speak(utterance);
+    // Chrome's 15-second bug used to be "fixed" here with a pause()+resume()
+    // nudge — but that's the exact same native resume() that turned out to
+    // come back silent/stuttering elsewhere. Restarting cleanly from the
+    // current word (same mechanism skip/resume already rely on) avoids
+    // trusting native resume() anywhere in this engine at all.
     browserNudgeInterval = setInterval(() => {
-      if (speechSynthesis.speaking && !speechSynthesis.paused) {
-        speechSynthesis.pause();
-        speechSynthesis.resume();
+      if (activeBtn === btn && !browserVoicePaused) {
+        speakFromWordBrowser(btn, ttsWordIndex, ttsOnEnd);
       }
     }, 10000);
   }, 60);
