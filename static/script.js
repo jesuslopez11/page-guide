@@ -204,6 +204,19 @@ function speakFromWord(btn, startWordIndex, onEnd) {
 }
 
 function speakFromWordBrowser(btn, startWordIndex, onEnd) {
+  // Cancelling an utterance that's still mid-speech fires ITS onend/onerror
+  // a moment later — if those handlers are still attached, that stale event
+  // wrongly tears down everything (removes the panel, resets the button) a
+  // split second after the new utterance below has already started talking.
+  // This used to only matter for rare explicit actions (skip, resume); now
+  // that the anti-cutoff nudge restarts every 10 seconds, it was happening
+  // constantly. Silencing the old utterance's handlers first means
+  // cancelling it is inert — exactly like pauseBrowserVoice() already does.
+  if (currentUtterance) {
+    currentUtterance.onend = null;
+    currentUtterance.onerror = null;
+    currentUtterance.onboundary = null;
+  }
   speechSynthesis.cancel();
   stopBrowserNudge();
   browserVoicePaused = false;
