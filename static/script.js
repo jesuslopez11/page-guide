@@ -153,6 +153,7 @@ let ttsUtteranceStartWord = 0;
 let ttsWordsThisUtterance = 0;
 let ttsPlayStartTime      = 0;
 let ttsOnEnd              = null;
+let lastBoundaryTime      = 0; // last time a word actually started being spoken
 let repeatArmed           = false; // "repeat one" toggle — replay once when this page finishes, then behave normally
 
 // Chrome (and some other browsers) have a long-standing bug where the
@@ -240,6 +241,7 @@ function speakFromWordBrowser(btn, startWordIndex, onEnd) {
 
   utterance.onboundary = e => {
     if (e.name !== 'word') return;
+    lastBoundaryTime = Date.now();
     ttsWordsThisUtterance++;
     ttsWordIndex = ttsUtteranceStartWord + ttsWordsThisUtterance - 1;
     highlightWordByIndex(panel, ttsWordIndex);
@@ -300,16 +302,21 @@ function speakFromWordBrowser(btn, startWordIndex, onEnd) {
     // playback entirely) may have taken over during that short delay.
     if (activeBtn !== btn) return;
     speechSynthesis.speak(utterance);
-    // Chrome's 15-second bug used to be "fixed" here with a pause()+resume()
-    // nudge — but that's the exact same native resume() that turned out to
-    // come back silent/stuttering elsewhere. Restarting cleanly from the
-    // current word (same mechanism skip/resume already rely on) avoids
-    // trusting native resume() anywhere in this engine at all.
+    lastBoundaryTime = Date.now();
+    // Chrome's 15-second bug used to be "fixed" with a blind restart every
+    // 10 seconds regardless of what was happening — but restarting mid-word
+    // cuts it off and then says the same word again from the start, which
+    // is exactly the stutter this caused. A word normally starts every well
+    // under a second, so going several seconds with no new word is a
+    // reliable sign speech has actually gone silent (the real bug) rather
+    // than just mid-word — only restart then, so a restart never interrupts
+    // audio that's genuinely still playing.
     browserNudgeInterval = setInterval(() => {
-      if (activeBtn === btn && !browserVoicePaused) {
+      if (activeBtn !== btn || browserVoicePaused) return;
+      if (Date.now() - lastBoundaryTime > 4000) {
         speakFromWordBrowser(btn, ttsWordIndex, ttsOnEnd);
       }
-    }, 10000);
+    }, 2000);
   }, 60);
 }
 
