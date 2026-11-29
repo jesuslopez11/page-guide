@@ -140,6 +140,17 @@ body {
   flex-shrink: 0;
 }
 .library-star.active { color: #f5b400; }
+.library-delete {
+  background: none;
+  border: none;
+  padding: 2px 4px;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+.library-delete:hover { opacity: 1; }
 .library-info { min-width: 0; flex: 1; }
 .library-title {
   font-size: 13px;

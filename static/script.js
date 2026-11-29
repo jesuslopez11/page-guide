@@ -865,10 +865,20 @@ function renderLibrary(books) {
     star.textContent = book.is_favorite ? '⭐' : '☆';
     star.onclick = async e => {
       e.stopPropagation();
-      await fetch('/library/favorite', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content_hash: book.content_hash }),
-      }).catch(() => {});
+      try {
+        const res = await fetch('/library/favorite', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content_hash: book.content_hash }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.saved) {
+          alert("Couldn't set that as your automatic book — try again in a moment.");
+          return;
+        }
+      } catch {
+        alert("Couldn't reach the server to set that as your automatic book — check your connection and try again.");
+        return;
+      }
       loadLibrary();
     };
 
@@ -883,8 +893,33 @@ function renderLibrary(books) {
     info.appendChild(title);
     info.appendChild(progress);
 
+    const del = document.createElement('button');
+    del.className = 'library-delete';
+    del.title = 'Remove this book from your library';
+    del.textContent = '🗑️';
+    del.onclick = async e => {
+      e.stopPropagation();
+      if (!confirm(`Remove "${book.title}" from your library? This can't be undone.`)) return;
+      try {
+        const res = await fetch('/library/delete', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content_hash: book.content_hash }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.deleted) {
+          alert("Couldn't remove that book — try again in a moment.");
+          return;
+        }
+      } catch {
+        alert("Couldn't reach the server to remove that book — check your connection and try again.");
+        return;
+      }
+      loadLibrary();
+    };
+
     row.appendChild(star);
     row.appendChild(info);
+    row.appendChild(del);
     row.addEventListener('click', () => openFromLibrary(book.content_hash));
     libraryList.appendChild(row);
   });

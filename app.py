@@ -243,6 +243,23 @@ def set_favorite_book(content_hash: str) -> bool:
         conn.close()
 
 
+def delete_library_book(content_hash: str) -> bool:
+    """Removes a book from the library entirely — the saved file, cached
+    overview/pages, reading progress and glossary, all of it. Re-uploading
+    the same file afterward just starts it fresh, as if for the first time."""
+    conn = get_db_connection()
+    if not conn:
+        return False
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM reading_progress WHERE content_hash = %s", (content_hash,))
+            return cur.rowcount > 0
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
 def get_favorite_book():
     conn = get_db_connection()
     if not conn:
@@ -1045,6 +1062,12 @@ async def favorite_book(req: FavoriteRequest):
 async def get_favorite():
     content_hash = await asyncio.to_thread(get_favorite_book)
     return {"content_hash": content_hash}
+
+
+@app.post("/library/delete")
+async def delete_book(req: FavoriteRequest):
+    ok = await asyncio.to_thread(delete_library_book, req.content_hash)
+    return {"deleted": ok}
 
 
 class ExplainRequest(BaseModel):
