@@ -1349,6 +1349,16 @@ async function loadPage(index, forceRefresh) {
     // Add TTS buttons below the explanation
     addTTSBar(div.innerText);
 
+    // Get a head start on the next page right away, using the summary as
+    // it stands right now (from before this page) rather than waiting for
+    // it to update first — that wait was the main reason prefetching only
+    // won the race against a reader some of the time. The next page's
+    // context ends up one page less "caught up" than it could be, which
+    // mostly doesn't matter — except on the every-3rd-page catch-up recap,
+    // which can occasionally miss the most recent page's detail. Worth it
+    // for a next page that's actually ready far more often.
+    prefetchNextStep(index);
+
     // Update the rolling summary in the background after the page is read
     updateSummary(index, step);
   } catch (err) {
@@ -1391,12 +1401,6 @@ async function updateSummary(pageIndex, step) {
         if (box) box.outerHTML = overviewHTML();
         updateGlossaryPanel();
         saveProgress(pageIndex); // persist newly-learned glossary terms right away
-
-        // Get a head start on the next page now that its context (the
-        // summary it'll actually be written against) is finally settled —
-        // by the time the reader finishes this page and taps Next, there's
-        // a good chance it's already sitting in cache, ready instantly.
-        prefetchNextStep(pageIndex);
       }
     }
   } catch { /* fail silently — summary is nice-to-have, not critical */ }
