@@ -144,7 +144,7 @@ function highlightWordByIndex(panel, index) {
 // playing and start a brand new utterance from a different point in the
 // text. These track enough state to make that possible: the full word list
 // for whatever's currently playing, roughly how many words-per-second it's
-// actually speaking at (so "skip 15 seconds" means something), and which
+// actually speaking at (so "skip 5 seconds" means something), and which
 // word the last skip/play started from so boundary events (word-by-word
 // progress callbacks) can be translated back into an absolute position.
 let ttsWords              = [];
@@ -561,20 +561,20 @@ function addTTSBar(explanationText) {
   const btnSkipBack = document.createElement('button');
   btnSkipBack.className = 'tts-btn tts-skip-btn';
   btnSkipBack.id = 'tts-skip-back';
-  btnSkipBack.dataset.label = '⏪ 15s';
+  btnSkipBack.dataset.label = '⏪ 5s';
   btnSkipBack.textContent = btnSkipBack.dataset.label;
   btnSkipBack.disabled = true;
-  btnSkipBack.title = 'Go back 15 seconds';
-  btnSkipBack.onclick = () => skipSeconds(-15);
+  btnSkipBack.title = 'Go back 5 seconds';
+  btnSkipBack.onclick = () => skipSeconds(-5);
 
   const btnSkipForward = document.createElement('button');
   btnSkipForward.className = 'tts-btn tts-skip-btn';
   btnSkipForward.id = 'tts-skip-forward';
-  btnSkipForward.dataset.label = '15s ⏩';
+  btnSkipForward.dataset.label = '5s ⏩';
   btnSkipForward.textContent = btnSkipForward.dataset.label;
   btnSkipForward.disabled = true;
-  btnSkipForward.title = 'Skip ahead 15 seconds';
-  btnSkipForward.onclick = () => skipSeconds(15);
+  btnSkipForward.title = 'Skip ahead 5 seconds';
+  btnSkipForward.onclick = () => skipSeconds(5);
 
   const btnRepeat = document.createElement('button');
   btnRepeat.className = 'tts-btn tts-skip-btn';
