@@ -1305,6 +1305,63 @@ async def summarize(req: SummarizeRequest):
     return {"summary": msg.content[0].text.strip(), "next_teaser": next_teaser, "glossary": glossary}
 
 
+class SkimRequest(BaseModel):
+    content_id: str
+    page_indices: list[int]
+    summary: str = ""  # rolling "story so far", just for grounding — not updated by this
+    language: str = "english"
+
+
+@app.post("/skim")
+async def skim(req: SkimRequest):
+    """A 1-2 sentence gist of just the page(s) currently on screen — not the
+    rolling story summary, and nothing here gets saved anywhere. Meant for
+    skimming fast: enough to decide whether to actually read this bit or
+    skip ahead, nothing more."""
+    if req.content_id not in content_store:
+        raise HTTPException(404, "Content not found.")
+
+    pages = content_store[req.content_id]["pages"]
+    if not req.page_indices:
+        raise HTTPException(400, "No pages given.")
+    for idx in req.page_indices:
+        if idx < 0 or idx >= len(pages):
+            raise HTTPException(400, "Invalid page index.")
+
+    group = [pages[idx] for idx in req.page_indices]
+    lang_name = LANGUAGE_NAMES[normalize_language(req.language)]
+    coverage = "this page" if len(group) == 1 else f"these {len(group)} pages"
+    is_comic = bool(group[0].get("image_data"))
+
+    context_prefix = f'Story so far:\n"""\n{req.summary.strip()}\n"""\n\n' if req.summary.strip() else ""
+
+    if is_comic:
+        content = [
+            {"type": "image", "source": {"type": "base64", "media_type": p["media_type"], "data": p["image_data"]}}
+            for p in group
+        ]
+        content.append({
+            "type": "text",
+            "text": (
+                f"{context_prefix}In 1-2 short, casual {lang_name} sentences, just say what happens on "
+                f"{coverage} — enough for someone to decide whether to actually read it or skip ahead. "
+                "No setup, no 'on this page' framing, just the gist. Return only those sentences, nothing else."
+            ),
+        })
+        msg = client.messages.create(model="claude-haiku-4-5-20251001", max_tokens=100, messages=[{"role": "user", "content": content}])
+    else:
+        pages_blob = "\n\n".join(f'Page {p["page_num"]}:\n{p["text"][:2000]}' for p in group)
+        prompt = (
+            f"{context_prefix}{pages_blob}\n\n"
+            f"In 1-2 short, casual {lang_name} sentences, just say what happens on {coverage} — enough for "
+            "someone to decide whether to actually read it or skip ahead. No setup, no 'on this page' "
+            "framing, just the gist. Return only those sentences, nothing else."
+        )
+        msg = client.messages.create(model="claude-haiku-4-5-20251001", max_tokens=100, messages=[{"role": "user", "content": prompt}])
+
+    return {"summary": msg.content[0].text.strip()}
+
+
 DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"  # ElevenLabs "Rachel" (English)
 # Set ELEVENLABS_VOICE_ID_ES in your environment to a voice from your own
 # ElevenLabs Voice Library for a proper Spanish/Mexican-accented voice —
