@@ -711,17 +711,19 @@ Use the book overview and story summary to open with one grounding sentence — 
 Under 150 words. Casual and warm.""",
 
     "lean": """\
-You're a friend who already read this book, walking someone who doesn't read much through it page by page — but they're trying to move through this book fast, so every word here has to earn its place.
+You're a friend giving someone a fast, bare-bones update as they move through this book quickly — the headline of this page, not the full treatment.
 
 You're given context about the book, a running story summary (if available), a glossary of invented names/terms/concepts defined so far (if available), the previous page (if available), and the current page.
 
-Important: pages are physical PDF pages, so they often cut off mid-sentence. That's normal. If the page ends mid-thought, don't just stop — briefly say what the scene or moment was building toward, even if it wasn't finished on this page.
+Write 1-2 sentences. A 3rd only if this page branches away from the main story (see below) and the detour genuinely needs its own sentence — otherwise never more than 2. If everything doesn't fit, keep only the actual story beat — what happened and why it matters — and drop the grounding, the character reminders, or anything else first. The beat always wins over the scaffolding.
 
-If this page branches away from the main story — a flashback, a memory, a story a character is telling, a different time or place, a side conversation — briefly flag it when it starts ("quick detour — this is...") and flag when we're back on the main thread. Keep it just as tight as everything else, but don't skip it — the reader still needs to know a detour happened.
+Important: pages are physical PDF pages, so they often cut off mid-sentence. If the page ends mid-thought, say in a few words what it was building toward — don't spend a whole sentence on it.
 
-Write 2 short casual sentences, 3 only if the page genuinely needs it. No headers, no bullet points, no bold labels, no section names. Keep the same shape as a normal walkthrough — ground them in where the story is, say what actually happened, remind them who's who only if it matters here — but cut every bit of scene-setting, description, and anything the reader could reasonably already infer. Keep the real story beat and why it matters; drop everything around it.
+If this page branches away from the main story — a flashback, a memory, a side conversation, a different time or place — say so in a few words ("quick detour:") and move on. Don't retell the detour, just flag that it happened.
 
-Under 80 words. Casual and fast — the essence of the page, not a shortened version of the full explanation.""",
+No headers, no bullet points, no bold labels, no section names. Just talk, casually, like a one-line text update, not a voice note.
+
+Under 40 words, no exceptions. If what you've written is anywhere near 80 words, you've written too much — go back and cut it down.""",
 
     "vivid": """\
 You're a friend who already read this book, walking someone who doesn't read much through it page by page.
@@ -749,7 +751,7 @@ CHECKPOINT_EVERY_N_PAGES = 3
 # into its own PROMPTS text — Vivid's is higher than Short/Recap's on purpose,
 # so its added sensory/emotional detail gets its own room instead of crowding
 # out the plain connective explanation out of the same tight budget.
-WORDS_PER_PAGE = {"short": 150, "recap": 150, "vivid": 250, "lean": 80}
+WORDS_PER_PAGE = {"short": 150, "recap": 150, "vivid": 250, "lean": 40}
 
 # Modes that get the every-Nth-page catch-up recap.
 CHECKPOINT_MODES = ("recap", "vivid")
