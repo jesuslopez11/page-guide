@@ -596,63 +596,6 @@ def classify_front_matter(pages: list[dict]) -> set[int]:
         return set()
 
 
-def update_glossary(glossary: dict, page: dict, language: str) -> dict:
-    """Extract/update invented names, terms, and concepts from a page so they
-    can be reminded to the reader whenever they resurface much later in the
-    book — this is what makes the glossary useful past page 100, not just a
-    one-time definition that gets forgotten."""
-    lang_name = LANGUAGE_NAMES[normalize_language(language)]
-    existing = "\n".join(f"- {term}: {definition}" for term, definition in glossary.items()) or "(none yet)"
-    instructions = (
-        f"Glossary so far:\n{existing}\n\n"
-        "List any invented names, places, factions, philosophies, or concepts "
-        "on this page that a first-time reader would need defined or reminded "
-        "of — especially ones central to understanding later parts of the "
-        "book. Skip real-world common words, and skip anything already "
-        "correctly covered by the glossary above unless its meaning has "
-        "meaningfully deepened or changed. Keep definitions purely factual — "
-        "don't reveal a character's fate, loyalty, or any future plot "
-        "development that hasn't happened on this page yet.\n\n"
-        f"Reply in {lang_name}, one entry per line, exactly in this format:\n"
-        "Term: one-sentence definition\n\n"
-        "Reply with just the word NONE if there's nothing to add or update."
-    )
-
-    try:
-        if page.get("image_data"):
-            content = [
-                {
-                    "type": "image",
-                    "source": {"type": "base64", "media_type": page["media_type"], "data": page["image_data"]},
-                },
-                {"type": "text", "text": instructions},
-            ]
-        else:
-            content = f"Page text:\n{page['text'][:2000]}\n\n{instructions}"
-
-        msg = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=300,
-            messages=[{"role": "user", "content": content}],
-        )
-        reply = msg.content[0].text.strip()
-        if reply.upper() == "NONE":
-            return glossary
-
-        updated = dict(glossary)
-        for line in reply.splitlines():
-            if ":" not in line:
-                continue
-            term, _, definition = line.partition(":")
-            term = term.strip().lstrip("-•").strip()
-            definition = definition.strip()
-            if term and definition:
-                updated[term] = definition
-        return updated
-    except Exception:
-        return glossary
-
-
 # ── Prompts ───────────────────────────────────────────────────────────────────
 
 PROMPTS = {
@@ -1261,6 +1204,30 @@ async def summarize(req: SummarizeRequest):
     summary_prefix = f"Current summary:\n{current}\n\n" if current else ""
     coverage = "this page" if len(group) == 1 else f"these {len(group)} pages"
 
+    # The summary and the glossary update used to be two separate Claude
+    # calls — and the glossary one ran once per page in the group, not once
+    # per request, so a 3-page step cost 4 calls total just for this
+    # background bookkeeping, on top of the actual explanation. One combined
+    # call asking for both, in a fixed format split back apart below, cuts
+    # that down to exactly 1 regardless of how many pages are grouped.
+    glossary_context = "\n".join(f"- {term}: {definition}" for term, definition in req.glossary.items()) or "(none yet)"
+    instructions = (
+        f"Do two separate things, in {lang_name}:\n\n"
+        f"1. Write a 2–4 sentence plain, casual summary covering everything up to and including {coverage}. "
+        "Keep it casual, focused on the main story thread, written like a quick catch-up for a friend.\n\n"
+        f"2. Glossary so far:\n{glossary_context}\n"
+        f"List any invented names, places, factions, philosophies, or concepts on {coverage} that a "
+        "first-time reader would need defined or reminded of — especially ones central to understanding "
+        "later parts of the book. Skip real-world common words, and skip anything already correctly covered "
+        "by the glossary above unless its meaning has meaningfully deepened or changed. Keep definitions "
+        "purely factual — don't reveal a character's fate, loyalty, or any future plot development that "
+        "hasn't happened yet.\n\n"
+        "Reply in exactly this format and nothing else:\n"
+        "SUMMARY: <the summary, one paragraph>\n"
+        "GLOSSARY: <Term: one-sentence definition, one per line — or just the word NONE if there's nothing "
+        "new or changed>"
+    )
+
     if is_comic:
         content = []
         for p in group:
@@ -1274,17 +1241,8 @@ async def summarize(req: SummarizeRequest):
                 f"{summary_prefix}This is comic book page {group[0]['page_num']}."
                 if len(group) == 1 else
                 f"{summary_prefix}These are comic book pages {group[0]['page_num']}–{group[-1]['page_num']}, in order."
-            ) + (
-                f" Write a 2–4 sentence plain, casual {lang_name} summary covering everything up to and "
-                f"including {coverage}. Keep it casual, focused on the main story thread, and written like "
-                "a quick catch-up for a friend. Return only the summary text, nothing else."
-            ),
+            ) + "\n\n" + instructions,
         })
-        msg = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=250,
-            messages=[{"role": "user", "content": content}],
-        )
     else:
         if len(group) == 1:
             pages_blob = f"New page ({group[0]['title']}):\n{group[0]['text'][:2000]}\n\n"
@@ -1292,17 +1250,34 @@ async def summarize(req: SummarizeRequest):
             pages_blob = "\n\n".join(
                 f'Page {p["page_num"]} ({p["title"]}):\n{p["text"][:2000]}' for p in group
             ) + "\n\n"
-        prompt = (
-            f"{summary_prefix}{pages_blob}"
-            f"Write a 2–4 sentence plain, casual {lang_name} summary covering everything up to and including {coverage}. "
-            f"Keep it casual, focused on the main story thread, and written like a quick catch-up for a friend. "
-            f"Return only the summary text, nothing else."
-        )
-        msg = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=250,
-            messages=[{"role": "user", "content": prompt}],
-        )
+        content = f"{summary_prefix}{pages_blob}{instructions}"
+
+    msg = client.messages.create(
+        model="claude-haiku-4-5-20251001",
+        max_tokens=400,
+        messages=[{"role": "user", "content": content}],
+    )
+    reply = msg.content[0].text.strip()
+
+    # Split the two sections back apart — tolerate the model omitting the
+    # "SUMMARY:"/"GLOSSARY:" labels themselves, just not the split between them.
+    if "GLOSSARY:" in reply:
+        summary_part, _, glossary_part = reply.partition("GLOSSARY:")
+    else:
+        summary_part, glossary_part = reply, ""
+    summary_text = summary_part.replace("SUMMARY:", "", 1).strip()
+    glossary_part = glossary_part.strip()
+
+    glossary = dict(req.glossary)
+    if glossary_part and glossary_part.upper() != "NONE":
+        for line in glossary_part.splitlines():
+            if ":" not in line:
+                continue
+            term, _, definition = line.partition(":")
+            term = term.strip().lstrip("-•").strip()
+            definition = definition.strip()
+            if term and definition:
+                glossary[term] = definition
 
     # Peek at the next page so the UI can show a "coming up" teaser
     next_teaser = ""
@@ -1310,14 +1285,7 @@ async def summarize(req: SummarizeRequest):
         next_text = pages[last_index + 1]["text"]
         next_teaser = " ".join(next_text.split()[:30])
 
-    # Run the glossary update once per page, in order, feeding each result
-    # into the next — the end result is identical to reading these pages
-    # one at a time, just gathered into a single response.
-    glossary = req.glossary
-    for p in group:
-        glossary = await asyncio.to_thread(update_glossary, glossary, p, req.language)
-
-    return {"summary": msg.content[0].text.strip(), "next_teaser": next_teaser, "glossary": glossary}
+    return {"summary": summary_text, "next_teaser": next_teaser, "glossary": glossary}
 
 
 class SkimRequest(BaseModel):
