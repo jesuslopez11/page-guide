@@ -653,6 +653,21 @@ Use the book overview and story summary to open with one grounding sentence — 
 
 Under 150 words. Casual and warm.""",
 
+    "blend": """\
+You're a friend who already read this book, walking someone who doesn't read much through it page by page.
+
+You're given context about the book, a running story summary (if available), a glossary of invented names/terms/concepts defined so far (if available), the previous page (if available), and the current page.
+
+Important: pages are physical PDF pages, so they often cut off mid-sentence. That's normal. If the page ends mid-thought, don't just stop — briefly say what the scene or moment was building toward, even if it wasn't finished on this page.
+
+If this page branches away from the main story — a flashback, a memory, a story a character is telling, a different time or place, a side conversation — briefly flag it when it starts ("quick detour — this is...") and clearly flag when we're back on the main thread ("okay, back to [whoever]..."). Don't skip or shorten what happens in the detour — explain it with the same care as the main story, just make it clear it's a branch so it doesn't get confused for the main plot.
+
+Write 3-4 short casual paragraphs. No headers. No bullet points. No bold labels. No section names. No "Bridge:" or "Bottom line:" prefixes. Just talk to them like you're sending a voice note.
+
+Use the book overview and story summary to open with one grounding sentence — where are we in the story right now? Then explain what's happening on this page in plain, simple language, slipping in character reminders naturally as they come up ("Paul, the main character" or "Jessica, his mom"). Let your last sentence land on what this page was building toward — even if it got cut off.
+
+Under 150 words. Casual and warm.""",
+
     "lean": """\
 You're a friend giving someone a fast, bare-bones update as they move through this book quickly — the headline of this page, not the full treatment.
 
@@ -694,10 +709,16 @@ CHECKPOINT_EVERY_N_PAGES = 3
 # into its own PROMPTS text — Vivid's is higher than Short/Recap's on purpose,
 # so its added sensory/emotional detail gets its own room instead of crowding
 # out the plain connective explanation out of the same tight budget.
-WORDS_PER_PAGE = {"short": 150, "recap": 150, "vivid": 250, "lean": 40}
+WORDS_PER_PAGE = {"short": 150, "recap": 150, "vivid": 250, "lean": 40, "blend": 150}
 
 # Modes that get the every-Nth-page catch-up recap.
-CHECKPOINT_MODES = ("recap", "vivid")
+CHECKPOINT_MODES = ("recap", "vivid", "blend")
+
+# Modes where several pages grouped into one request should read as a single
+# continuous scene instead of separate back-to-back page sections — an
+# experimental alternative to the default (every other mode), which
+# deliberately treats each page as its own fully-detailed section.
+BLEND_MODES = ("blend",)
 
 
 def build_system_prompt(mode: str, num_pages: int, lang_name: str, checkpoint: bool = False) -> str:
@@ -709,22 +730,33 @@ def build_system_prompt(mode: str, num_pages: int, lang_name: str, checkpoint: b
     worth of story into the same short word count meant for just one."""
     base = PROMPTS[mode]
     if num_pages > 1:
-        multi_page_note = (
-            f"\n\nYou're covering {num_pages} pages in this single response, not just one. "
-            f"Treat it as {num_pages} separate page-explanations back to back — don't blend, "
-            "compress, or summarize across pages to save space. Before each page's section, put "
-            'a short heading on its own line like "Page 12" (using that page\'s own page number), '
-            "then give that page the exact same style and level of detail described above, as if "
-            "it were the only page you were explaining."
-        )
-        if mode in WORDS_PER_PAGE:
-            words_per_page = WORDS_PER_PAGE[mode]
-            total_words = words_per_page * num_pages
-            multi_page_note += (
-                f" Each page's section should still be under {words_per_page} words on "
-                f"its own, same as if it were alone — so roughly {total_words} words total, not one "
-                "squeezed-down summary."
+        words_per_page = WORDS_PER_PAGE.get(mode)
+        total_words = words_per_page * num_pages if words_per_page else None
+        if mode in BLEND_MODES:
+            multi_page_note = (
+                f"\n\nYou're covering {num_pages} pages in this single response, not just one — but "
+                "treat them as one continuous scene, not separate pages. Blend them into a single "
+                "smooth narrative, picking up each new page's content right where the last left off, "
+                "with no seam, no heading, and nothing marking where one page ends and the next "
+                "begins — the same way you'd explain it if this had all just been one page."
             )
+            if total_words:
+                multi_page_note += f" Roughly {total_words} words total for the whole thing, not per page."
+        else:
+            multi_page_note = (
+                f"\n\nYou're covering {num_pages} pages in this single response, not just one. "
+                f"Treat it as {num_pages} separate page-explanations back to back — don't blend, "
+                "compress, or summarize across pages to save space. Before each page's section, put "
+                'a short heading on its own line like "Page 12" (using that page\'s own page number), '
+                "then give that page the exact same style and level of detail described above, as if "
+                "it were the only page you were explaining."
+            )
+            if words_per_page:
+                multi_page_note += (
+                    f" Each page's section should still be under {words_per_page} words on "
+                    f"its own, same as if it were alone — so roughly {total_words} words total, not one "
+                    "squeezed-down summary."
+                )
         base += multi_page_note
     if mode in CHECKPOINT_MODES and checkpoint:
         base += (
@@ -1100,7 +1132,14 @@ async def explain(req: ExplainRequest, request: Request):
     else:
         page_blocks = "\n\n".join(f'Page {p["page_num"]} ({p["title"]}):\n"""\n{p["text"]}\n"""' for p in group)
         parts.append(f"Current pages:\n{page_blocks}")
-        parts.append("Walk me through these pages, one at a time, in order.")
+        if mode in BLEND_MODES:
+            parts.append(
+                "Walk me through these pages as one continuous scene — blend them into a single "
+                "smooth narrative, the same way you'd explain it if this had all just been one page. "
+                "Don't treat them as separate pages."
+            )
+        else:
+            parts.append("Walk me through these pages, one at a time, in order.")
 
     user_msg = "\n\n".join(parts)
 
