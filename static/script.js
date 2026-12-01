@@ -1469,6 +1469,20 @@ function render(markdown) {
   output.innerHTML = overviewHTML() + pageImagesHTML(getForwardStep(state.currentIndex));
   output.appendChild(div);
   addTTSBar(div.innerText);
+
+  // A cache hit (often thanks to prefetching) skips straight here instead
+  // of through loadPage()'s streaming path — which is also where the
+  // summary update and the next page's prefetch normally get triggered.
+  // Without this, both silently stall the moment prefetching starts
+  // succeeding: "where you are" stops advancing, and nothing stays
+  // prefetched ahead anymore either. Only re-summarize if this exact page
+  // hasn't been summarized yet — a genuine revisit of an already-read page
+  // already has it cached, so this only fires for pages reached via a
+  // successful prefetch.
+  if (!state.summaryCache[state.currentIndex]) {
+    updateSummary(state.currentIndex, getForwardStep(state.currentIndex));
+  }
+  prefetchNextStep(state.currentIndex);
 }
 
 function pageImageHTML(index) {
