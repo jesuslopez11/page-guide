@@ -561,16 +561,6 @@ function addTTSBar(explanationText) {
   btnSummary.textContent   = '📍 Read summary';
   btnSummary.onclick = () => playOverviewAloud(btnSummary);
 
-  // A quick 1-2 sentence gist of just what's currently on screen — meant
-  // for skimming through fast and only stopping to actually read (or play
-  // the full explanation) when something sounds worth slowing down for.
-  const btnSkim = document.createElement('button');
-  btnSkim.className = 'tts-btn';
-  btnSkim.dataset.label = '⚡ Skim this';
-  btnSkim.textContent   = '⚡ Skim this';
-  btnSkim.title = "A 1-2 sentence gist of just what you're looking at now — not the whole story, just this part";
-  btnSkim.onclick = () => playSkimAloud(btnSkim);
-
   const btnExp = document.createElement('button');
   btnExp.className = 'tts-btn';
   btnExp.id = 'tts-read-explanation';
@@ -655,7 +645,6 @@ function addTTSBar(explanationText) {
   speedControl.appendChild(speedLabel);
 
   bar.appendChild(btnSummary);
-  bar.appendChild(btnSkim);
   bar.appendChild(btnExp);
   bar.appendChild(btnPage);
   bar.appendChild(btnSkipBack);
