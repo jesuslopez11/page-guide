@@ -1385,16 +1385,6 @@ async function loadPage(index, forceRefresh) {
     // Add TTS buttons below the explanation
     addTTSBar(div.innerText);
 
-    // Get a head start on the next page right away, using the summary as
-    // it stands right now (from before this page) rather than waiting for
-    // it to update first — that wait was the main reason prefetching only
-    // won the race against a reader some of the time. The next page's
-    // context ends up one page less "caught up" than it could be, which
-    // mostly doesn't matter — except on the every-3rd-page catch-up recap,
-    // which can occasionally miss the most recent page's detail. Worth it
-    // for a next page that's actually ready far more often.
-    prefetchNextStep(index);
-
     // Update the rolling summary in the background after the page is read
     updateSummary(index, step);
   } catch (err) {
@@ -1442,62 +1432,6 @@ async function updateSummary(pageIndex, step) {
   } catch { /* fail silently — summary is nice-to-have, not critical */ }
 }
 
-// Quietly generates the next step's explanation in the background and drops
-// it straight into state.cache under the same key loadPage() would use —
-// it never touches anything visible, so a failed or superseded prefetch is
-// completely harmless; Next just falls back to loading normally.
-async function prefetchNextStep(fromIndex) {
-  const currentStep = getForwardStep(fromIndex);
-  const nextIndex = currentStep[currentStep.length - 1] + 1;
-  if (nextIndex >= state.pages.length) return; // already on the last page
-
-  const nextStep = getForwardStep(nextIndex);
-  const key = `${nextIndex}-${state.pagesPerStep}-${state.mode}-${state.language}`;
-  if (state.cache[key]) return; // already have it, nothing to do
-
-  const contentIdAtStart = state.contentId;
-  try {
-    const res = await fetch('/explain', {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({
-        content_id:   state.contentId,
-        page_indices: nextStep,
-        mode:         state.mode,
-        summary:      state.summary,
-        language:     state.language,
-        glossary:     state.glossary,
-      }),
-    });
-    if (!res.ok) return;
-
-    const reader  = res.body.getReader();
-    const decoder = new TextDecoder();
-    let accumulated = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      for (const line of decoder.decode(value).split('\n')) {
-        if (!line.startsWith('data: ')) continue;
-        const payload = line.slice(6);
-        if (payload === '[DONE]') break;
-        try {
-          const obj = JSON.parse(payload);
-          if (obj.error) return; // don't cache a failed generation
-          accumulated += obj.text;
-        } catch { /* ignore partial JSON */ }
-      }
-    }
-
-    // Don't store a prefetch for a book the reader has since moved away
-    // from (e.g. opened a different one from the library mid-fetch), and
-    // don't clobber a real page load that got there first.
-    if (state.contentId === contentIdAtStart && !state.cache[key]) {
-      state.cache[key] = accumulated;
-    }
-  } catch { /* best-effort — a failed prefetch just means Next loads normally */ }
-}
-
 function render(markdown) {
   const div = document.createElement('div');
   div.className = 'explanation';
@@ -1506,19 +1440,14 @@ function render(markdown) {
   output.appendChild(div);
   addTTSBar(div.innerText);
 
-  // A cache hit (often thanks to prefetching) skips straight here instead
-  // of through loadPage()'s streaming path — which is also where the
-  // summary update and the next page's prefetch normally get triggered.
-  // Without this, both silently stall the moment prefetching starts
-  // succeeding: "where you are" stops advancing, and nothing stays
-  // prefetched ahead anymore either. Only re-summarize if this exact page
-  // hasn't been summarized yet — a genuine revisit of an already-read page
-  // already has it cached, so this only fires for pages reached via a
-  // successful prefetch.
+  // A cache hit skips straight here instead of through loadPage()'s
+  // streaming path, which is also where the summary update normally gets
+  // triggered. Only re-summarize if this exact page hasn't been
+  // summarized yet — a genuine revisit of an already-read page already
+  // has it cached, so this is a no-op for the common case.
   if (!state.summaryCache[state.currentIndex]) {
     updateSummary(state.currentIndex, getForwardStep(state.currentIndex));
   }
-  prefetchNextStep(state.currentIndex);
 }
 
 function pageImageHTML(index) {
