@@ -1638,11 +1638,11 @@ function overviewHTML() {
 // Render's free tier puts the server to sleep after ~15 minutes with no
 // traffic, so opening the app and then just sitting and reading for a while
 // can land you back on a "waking up" screen mid-session. Pinging a cheap
-// endpoint every few minutes keeps it awake — but only for an hour from
-// when the page was opened, then it's allowed to go back to sleep like
-// normal rather than staying on indefinitely in the background. This only
-// runs while this tab is open and active; closing it (or a phone fully
-// backgrounding it) stops the pings, same as if this code weren't here.
+// endpoint every few minutes keeps it awake for as long as this tab stays
+// open and active — closing it (or a phone fully backgrounding it) stops
+// the pings, same as if this code weren't here, but there's no time limit
+// beyond that: a long reading session just keeps the server awake the
+// whole time.
 //
 // On a phone, a locked screen freezes this tab's JavaScript completely —
 // nothing a website does can ping anything once that happens. The Screen
@@ -1651,11 +1651,9 @@ function overviewHTML() {
 // to let the above keep going through a normal reading session. It can't
 // (and shouldn't be able to) stop someone from pressing the physical lock
 // button themselves, and it releases the moment this tab is backgrounded —
-// re-requested below if the tab comes back to the front within the hour.
-(function keepServerAwakeForAnHour() {
+// re-requested below whenever the tab comes back to the front.
+(function keepServerAwake() {
   const PING_EVERY_MS = 10 * 60 * 1000;   // comfortably under Render's ~15 min sleep timer
-  const STOP_AFTER_MS = 60 * 60 * 1000;   // 1 hour from opening the app
-  const openedAt = Date.now();
   let wakeLock = null;
 
   async function requestWakeLock() {
@@ -1667,17 +1665,10 @@ function overviewHTML() {
   requestWakeLock();
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && Date.now() - openedAt < STOP_AFTER_MS) {
-      requestWakeLock();
-    }
+    if (document.visibilityState === 'visible') requestWakeLock();
   });
 
-  const interval = setInterval(() => {
-    if (Date.now() - openedAt >= STOP_AFTER_MS) {
-      clearInterval(interval);
-      if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
-      return;
-    }
+  setInterval(() => {
     fetch('/health').catch(() => {});
   }, PING_EVERY_MS);
 })();
