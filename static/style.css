@@ -633,8 +633,20 @@ main {
   /* With three groups of buttons now (Depth, Language, Pages-at-a-time),
      there's no longer room for the controls row and the actions row
      side by side on a phone — wrap them onto their own full-width rows
-     instead of squeezing everything into one invisibly-scrolling strip. */
-  .top-bar { padding: 10px 12px; gap: 8px; flex-wrap: wrap; row-gap: 8px; }
+     instead of squeezing everything into one invisibly-scrolling strip.
+     This shorthand `padding` was wiping out the safe-area padding-top set
+     above, so on an iPhone the menu button ended up sitting right under
+     the status bar's own "tap to scroll to top" zone — iOS swallows the
+     tap there before it ever reaches the button. Re-apply the safe-area
+     inset here too, with some extra buffer so the button clearly sits
+     below that zone, not right on its edge. */
+  .top-bar {
+    padding: 10px 12px;
+    padding-top: max(16px, calc(env(safe-area-inset-top) + 8px));
+    gap: 8px;
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
 
   /* Depth/Language break onto their own line, Pages-at-a-time onto the
      next (via .mobile-break below) — each line comfortably fits a phone
