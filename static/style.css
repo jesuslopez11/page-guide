@@ -260,6 +260,9 @@ main {
   align-items: center;
   justify-content: space-between;
   padding: 12px 24px;
+  /* Installed as a home-screen app, content can draw under the iPhone's
+     notch/status bar — this keeps the top bar's own controls below it. */
+  padding-top: max(12px, env(safe-area-inset-top));
   border-bottom: 1px solid var(--border);
   background: var(--bg);
   flex-shrink: 0;
@@ -551,6 +554,9 @@ main {
   display: flex;
   gap: 12px;
   padding: 14px 24px;
+  /* Keeps the buttons clear of the home-indicator area on an iPhone when
+     installed as a home-screen app. */
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--border);
   background: var(--bg);
   flex-shrink: 0;
