@@ -12,6 +12,17 @@ function loadPagesPerStepPref() {
   return 1;
 }
 
+// Remembers which depth mode (Short/Medium/Recap) was last picked, the same
+// way pagesPerStep is — otherwise every reload/reopen reset back to Recap
+// regardless of what was actually selected before closing the app.
+function loadModePref() {
+  try {
+    const saved = localStorage.getItem('mode');
+    if (saved === 'short' || saved === 'medium' || saved === 'recap') return saved;
+  } catch { /* private browsing or storage disabled — just use the default */ }
+  return 'recap';
+}
+
 const state = {
   contentId:     null,
   contentHash:   null,  // identifies the book in the saved library, independent of this session's content_id
@@ -19,7 +30,7 @@ const state = {
   overview:      '',   // generated once on upload — what this book is about
   currentIndex:  0,
   pagesPerStep:  loadPagesPerStepPref(),   // how many pages get bundled into one explanation
-  mode:          'recap',
+  mode:          loadModePref(),
   language:      'english',
   cache:         {},   // `${index}-${mode}-${language}` => markdown string
   summaryCache:  {},   // pageIndex => summary after reading that page
@@ -1039,11 +1050,17 @@ function initBook(data) {
 }
 
 // ── Depth selector ────────────────────────────────────────────────────────────
+// Reflect the remembered mode preference on load — the HTML always marks
+// Recap active by default, which is only right if that's what's actually
+// saved.
+depthBtns.forEach(b => b.classList.toggle('active', b.dataset.mode === state.mode));
+
 depthBtns.forEach(btn => {
   btn.addEventListener('click', () => {
     depthBtns.forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     state.mode = btn.dataset.mode;
+    try { localStorage.setItem('mode', state.mode); } catch { /* ignore */ }
     // Without a book loaded there's nothing to (re)explain yet — switching
     // depth before uploading anything used to still fire the request with
     // content_id: null, which the server correctly rejects as invalid.
