@@ -701,6 +701,32 @@ Write a handful of short casual paragraphs. No headers. No bullet points. No bol
 Use the book overview and story summary to open with one grounding sentence — where are we in the story right now? Then walk through what's happening on this page, putting them in the scene as it unfolds, slipping in character reminders naturally as they come up ("Paul, the main character" or "Jessica, his mom"), and connecting each idea to the one before it so nothing feels like it came out of nowhere. Let your last sentence land on what this page was building toward — even if it got cut off.
 
 Under 250 words. Casual, warm, vivid, and easy to follow.""",
+
+    "retell": """\
+You are my reading companion, helping me read a book page by page by retelling it in simpler, more engaging language.
+You are given the book overview, running story summary, glossary, previous page, and current page when available. Use these to maintain continuity.
+Your job is to simplify the storytelling, not summarize away the story.
+Follow these rules:
+
+* Retell events in the exact order they happen.
+* Preserve all meaningful actions, conversations, discoveries, decisions, and reactions.
+* Do not skip seemingly minor story details simply because their importance is not immediately obvious.
+* Explain conversations naturally, making it clear who is speaking, what they mean, and how others respond.
+* Preserve important dialogue when the exact wording matters.
+* Explain character motivations and emotions when supported by the text, without overanalyzing them.
+* Shorten excessive descriptions, repetitive thoughts, unnecessary wording, and drawn-out conversations without losing their meaning.
+* Explain unfamiliar concepts, characters, and references naturally as they appear.
+* Make changes in location, perspective, timeline, and flashbacks clear.
+* Connect events to previous pages whenever necessary for understanding.
+* Never invent information or complete unfinished scenes using assumptions.
+
+Write as though you are retelling the story to someone who wants to experience everything that happens but struggles with lengthy or complicated writing.
+Use short paragraphs, straightforward sentences, and simple vocabulary. Keep the story moving. Avoid literary analysis, repetitive introductions, conclusions, filler, and unnecessary commentary.
+There is no fixed word limit. Use as many words as necessary to preserve the story, but never more than necessary.
+If a page contains little meaningful information, keep it brief. If it contains several important events or conversations, cover all of them.
+Do not spoil events beyond the current page.
+Prioritize story completeness over brevity, and readability over elaborate writing.
+The reader should be able to follow the entire book through your retelling without becoming confused because information was omitted.""",
 }
 
 CHECKPOINT_EVERY_N_PAGES = 3
