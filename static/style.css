@@ -655,6 +655,21 @@ main {
   .mobile-break { display: block; flex-basis: 100%; height: 0; }
   .pages-label  { font-size: 11px; white-space: nowrap; }
 
+  /* Auto-play / Open / Re-explain never shrink (flex-shrink: 0), so when
+     Auto-play and Open are both visible alongside Re-explain, they're too
+     wide to share a line with the menu button on a phone — the rightmost
+     one (Re-explain) was getting pushed clean off the right edge of the
+     screen instead of wrapping. Give this group its own full-width row,
+     same as .depth-btns above, and let it wrap internally too in case all
+     three are visible at once. */
+  .top-bar-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    row-gap: 8px;
+    order: 3;
+    justify-content: flex-start;
+  }
+
   /* Re-explain: just the icon, no text */
   .re-explain { padding: 5px 10px; font-size: 14px; }
 
