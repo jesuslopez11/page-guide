@@ -1336,6 +1336,7 @@ async function loadPage(index, forceRefresh) {
         summary:      state.summary,
         language:     state.language,
         glossary:     state.glossary,
+        force_refresh: !!forceRefresh,
       }),
       signal: controller.signal,
     });

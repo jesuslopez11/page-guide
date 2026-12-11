@@ -115,6 +115,14 @@ def ensure_progress_table():
             # one saved before this existed) — falls back to re-extracting
             # once, then this gets filled in so every open after that is fast.
             cur.execute("ALTER TABLE reading_progress ADD COLUMN IF NOT EXISTS pages JSONB")
+            # Each generated page explanation, keyed by "<page indices>:<mode>:
+            # <language>" — so re-reading a page you've already explained (a
+            # different day, a different device, even just reopening the app)
+            # reuses the saved text instead of paying to generate it again.
+            cur.execute(
+                "ALTER TABLE reading_progress ADD COLUMN IF NOT EXISTS explanations "
+                "JSONB NOT NULL DEFAULT '{}'::jsonb"
+            )
     except Exception:
         pass
     finally:
@@ -163,6 +171,57 @@ def save_file_to_library(content_hash: str, title: str, filename: str | None,
         return True
     except Exception:
         return False
+    finally:
+        conn.close()
+
+
+def explanation_cache_key(page_indices: list[int], mode: str, language: str) -> str:
+    return f"{','.join(map(str, page_indices))}:{mode}:{language}"
+
+
+def get_cached_explanation(content_hash: str, key: str) -> str | None:
+    """Best-effort lookup — a miss (or any DB hiccup) just means generate it
+    normally, same as if this cache didn't exist at all."""
+    conn = get_db_connection()
+    if not conn:
+        return None
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT explanations ->> %s FROM reading_progress WHERE content_hash = %s",
+                (key, content_hash),
+            )
+            row = cur.fetchone()
+            return row[0] if row else None
+    except Exception:
+        return None
+    finally:
+        conn.close()
+
+
+def save_cached_explanation(content_hash: str, key: str, text: str) -> None:
+    """Best-effort — if this silently fails, the only cost is re-generating
+    (and re-paying for) this exact page/mode/language again later, not a
+    broken read. Works whether or not this content_hash already has a row
+    (an ephemeral upload that never made it into the library still gets a
+    minimal row here, purely to hold this cache)."""
+    conn = get_db_connection()
+    if not conn:
+        return
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO reading_progress (content_hash, explanations, updated_at)
+                VALUES (%s, jsonb_build_object(%s, %s), now())
+                ON CONFLICT (content_hash) DO UPDATE
+                SET explanations = jsonb_set(
+                        COALESCE(reading_progress.explanations, '{}'::jsonb),
+                        ARRAY[%s], to_jsonb(%s::text), true
+                    ),
+                    updated_at = now()
+            """, (content_hash, key, text, key, text))
+    except Exception:
+        pass
     finally:
         conn.close()
 
@@ -1093,6 +1152,7 @@ class ExplainRequest(BaseModel):
     summary: str = ""  # rolling "story so far" built up as the user reads
     glossary: dict[str, str] = {}  # invented names/terms/concepts defined so far
     language: str = "english"
+    force_refresh: bool = False  # re-explain button — skip the cache, generate fresh
 
 
 class SummarizeRequest(BaseModel):
@@ -1126,7 +1186,24 @@ async def explain(req: ExplainRequest, request: Request):
         raise HTTPException(400, "This page has too little content to explain.")
 
     mode = req.mode if req.mode in PROMPTS else "medium"
-    lang_name = LANGUAGE_NAMES[normalize_language(req.language)]
+    lang_code = normalize_language(req.language)
+    lang_name = LANGUAGE_NAMES[lang_code]
+
+    # Already explained this exact page/mode/language before (any session,
+    # any device, even a previous reading of this same book) — reuse it
+    # instead of paying to generate it again.
+    content_hash = store.get("content_hash", "")
+    cache_key = explanation_cache_key(req.page_indices, mode, lang_code)
+    cached = (
+        await asyncio.to_thread(get_cached_explanation, content_hash, cache_key)
+        if content_hash and not req.force_refresh else None
+    )
+    if cached:
+        async def replay_cached():
+            yield f"data: {json.dumps({'text': cached})}\n\n"
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(replay_cached(), media_type="text/event-stream")
+
     # Recap mode gets a quick catch-up every few pages so a long book doesn't
     # lose the reader — based on this group's last page, so it fires on the
     # same physical pages regardless of how many are bundled per request.
@@ -1207,6 +1284,7 @@ async def explain(req: ExplainRequest, request: Request):
         message_content = user_msg
 
     async def generate():
+        full_text = []
         try:
             disconnected = False
             async with async_client.messages.stream(
@@ -1225,19 +1303,28 @@ async def explain(req: ExplainRequest, request: Request):
                     if await request.is_disconnected():
                         disconnected = True
                         break
+                    full_text.append(text)
                     yield f"data: {json.dumps({'text': text})}\n\n"
 
                 # Even with the scaled-up ceiling above, say so plainly if a
                 # reply still ran out of room, instead of silently ending
                 # mid-sentence and leaving the reader to wonder what happened.
+                cut_off = False
                 if not disconnected:
                     final = await stream.get_final_message()
                     if final.stop_reason == "max_tokens":
+                        cut_off = True
                         note = (
                             "\n\n_(This ran longer than expected and got cut off here — "
                             "try fewer pages at a time, or tap re-explain to try again.)_"
                         )
                         yield f"data: {json.dumps({'text': note})}\n\n"
+
+                # Only cache a complete, successful reply — never a cut-off
+                # or interrupted one, or the next person to land on this
+                # page would just get served that same broken version.
+                if not disconnected and not cut_off and content_hash:
+                    await asyncio.to_thread(save_cached_explanation, content_hash, cache_key, "".join(full_text))
             yield "data: [DONE]\n\n"
         except Exception as e:
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
