@@ -1828,6 +1828,17 @@ async def debug_key():
     }
 
 
+@app.get("/debug-covers")
+async def debug_covers():
+    """Same diagnostic as /debug-cover/{hash}, but for every library book at
+    once — no need to look up a content_hash first."""
+    books = await asyncio.to_thread(list_library_books)
+    results = []
+    for b in books:
+        results.append(await debug_cover(b["content_hash"]))
+    return {"books": results}
+
+
 @app.get("/debug-cover/{content_hash}")
 async def debug_cover(content_hash: str):
     """Temporary diagnostic — cover generation swallows its own errors (a
