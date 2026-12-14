@@ -893,6 +893,21 @@ async function loadLibrary() {
   } catch { /* best-effort — the upload screen still works without this */ }
 }
 
+// A consistent color + initials per book, for titles with no real cover
+// image (a plain text file) or where generating one failed — so every
+// book still looks visually distinct instead of a blank gray square.
+function coverPlaceholderColor(title) {
+  let hash = 0;
+  for (let i = 0; i < title.length; i++) hash = (hash * 31 + title.charCodeAt(i)) | 0;
+  const hue = Math.abs(hash) % 360;
+  return `hsl(${hue}, 45%, 32%)`;
+}
+function coverInitials(title) {
+  const words = title.trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return '?';
+  return words.length === 1 ? words[0].slice(0, 2) : words[0][0] + words[1][0];
+}
+
 function renderLibrary(books) {
   if (!books.length) {
     librarySection.hidden = true;
@@ -928,6 +943,27 @@ function renderLibrary(books) {
       }
       loadLibrary();
     };
+
+    const canHaveRealCover = book.suffix === '.pdf' || book.suffix === '.cbz';
+    const placeholder = document.createElement('div');
+    placeholder.className = 'library-cover-placeholder';
+    placeholder.style.background = coverPlaceholderColor(book.title);
+    placeholder.textContent = coverInitials(book.title);
+
+    if (canHaveRealCover) {
+      const cover = document.createElement('img');
+      cover.className = 'library-cover';
+      cover.loading = 'lazy';
+      cover.alt = '';
+      cover.src = `/library/cover/${book.content_hash}`;
+      // No real cover available (a text-only book slipped through, the
+      // render failed, whatever) — fall back to the placeholder instead
+      // of a broken image icon.
+      cover.onerror = () => cover.replaceWith(placeholder);
+      row.appendChild(cover);
+    } else {
+      row.appendChild(placeholder);
+    }
 
     const info = document.createElement('div');
     info.className = 'library-info';

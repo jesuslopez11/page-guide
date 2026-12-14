@@ -123,6 +123,10 @@ def ensure_progress_table():
                 "ALTER TABLE reading_progress ADD COLUMN IF NOT EXISTS explanations "
                 "JSONB NOT NULL DEFAULT '{}'::jsonb"
             )
+            # A small cover-art thumbnail, lazily generated the first time it's
+            # requested (from the PDF/comic's own first page) and cached here
+            # from then on so the library list doesn't re-render it every time.
+            cur.execute("ALTER TABLE reading_progress ADD COLUMN IF NOT EXISTS cover_image BYTEA")
     except Exception:
         pass
     finally:
@@ -222,6 +226,43 @@ def save_cached_explanation(content_hash: str, key: str, text: str) -> None:
             """, (content_hash, key, text, key, text))
     except Exception:
         pass
+    finally:
+        conn.close()
+
+
+def get_or_create_library_cover(content_hash: str) -> bytes | None:
+    """Returns the cached cover thumbnail if one's already been generated;
+    otherwise generates it once from the book's own first page and saves it
+    so every request after this one is instant. None means there's nothing
+    to show (a text-only book, or a book this DB doesn't have) — the
+    frontend falls back to a generated placeholder in that case."""
+    conn = get_db_connection()
+    if not conn:
+        return None
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT cover_image, file_bytes, suffix FROM reading_progress WHERE content_hash = %s",
+                (content_hash,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            cover_image, file_bytes, suffix = row
+            if cover_image is not None:
+                return bytes(cover_image)
+
+            thumbnail = generate_cover_thumbnail(bytes(file_bytes) if file_bytes else None, suffix)
+            if thumbnail is None:
+                return None
+
+            cur.execute(
+                "UPDATE reading_progress SET cover_image = %s WHERE content_hash = %s",
+                (thumbnail, content_hash),
+            )
+            return thumbnail
+    except Exception:
+        return None
     finally:
         conn.close()
 
@@ -469,6 +510,47 @@ def render_pdf_page_image(pdf_bytes: bytes, page_num: int) -> bytes:
         return pix.tobytes("jpeg")
     finally:
         doc.close()
+
+
+def _shrink_to_cover_thumbnail(raw_image_bytes: bytes) -> bytes:
+    """Downscale any image to a small cover-art-sized JPEG — this is a
+    library-list thumbnail, not a reading page, so it doesn't need to be
+    anywhere near full resolution."""
+    from PIL import Image
+    import io
+    img = Image.open(io.BytesIO(raw_image_bytes))
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    img.thumbnail((300, 450), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=80)
+    return buf.getvalue()
+
+
+def generate_cover_thumbnail(file_bytes: bytes | None, suffix: str | None) -> bytes | None:
+    """Best-effort — a book with no usable first-page image (a plain TXT/MD
+    file, or anything that fails to render) just gets no cover, and the
+    frontend falls back to a generated placeholder instead."""
+    if not file_bytes or not suffix:
+        return None
+    try:
+        if suffix == ".pdf":
+            return _shrink_to_cover_thumbnail(render_pdf_page_image(file_bytes, 1))
+        if suffix == ".cbz":
+            import zipfile
+            import io
+            IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
+            with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+                names = sorted([
+                    n for n in zf.namelist()
+                    if n.lower().endswith(IMAGE_EXTS) and not os.path.basename(n).startswith(".")
+                ])
+                if not names:
+                    return None
+                return _shrink_to_cover_thumbnail(zf.read(names[0]))
+    except Exception:
+        return None
+    return None
 
 
 def extract_text_pages(content: str, words_per_page: int = 300) -> list[dict]:
@@ -1082,6 +1164,20 @@ async def get_library():
     them without needing the raw file contents."""
     books = await asyncio.to_thread(list_library_books)
     return {"books": books}
+
+
+@app.get("/library/cover/{content_hash}")
+async def library_cover(content_hash: str):
+    """A small cover-art thumbnail for the library list — the book's own
+    first page for a PDF or comic, generated once and cached from then on.
+    404 means there's nothing to show (a text-only book, or generation
+    failed), which the frontend treats as "show the placeholder instead,"
+    not an error."""
+    from fastapi.responses import Response
+    thumbnail = await asyncio.to_thread(get_or_create_library_cover, content_hash)
+    if thumbnail is None:
+        raise HTTPException(404, "No cover available.")
+    return Response(content=thumbnail, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
 
 class LibraryOpenRequest(BaseModel):
