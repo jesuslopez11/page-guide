@@ -1828,4 +1828,50 @@ async def debug_key():
     }
 
 
+@app.get("/debug-cover/{content_hash}")
+async def debug_cover(content_hash: str):
+    """Temporary diagnostic — cover generation swallows its own errors (a
+    failed cover should fall back to the placeholder, not break the library
+    list), so this is a way to actually see why one failed, from outside a
+    live server there's no direct database access to."""
+    def _run():
+        conn = get_db_connection()
+        if not conn:
+            return {"error": "No database connection."}
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT cover_image, file_bytes, suffix, title FROM reading_progress WHERE content_hash = %s",
+                    (content_hash,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return {"row_found": False}
+                cover_image, file_bytes, suffix, title = row
+                info = {
+                    "row_found": True,
+                    "title": title,
+                    "suffix": suffix,
+                    "file_bytes_len": len(file_bytes) if file_bytes else None,
+                    "already_cached": cover_image is not None,
+                    "cached_len": len(cover_image) if cover_image else None,
+                }
+                if cover_image is None and file_bytes:
+                    try:
+                        thumb = generate_cover_thumbnail(bytes(file_bytes), suffix)
+                        info["generation_result"] = "success" if thumb else "returned None (unsupported suffix or empty result)"
+                        info["generated_len"] = len(thumb) if thumb else None
+                    except Exception as e:
+                        import traceback
+                        info["generation_result"] = "exception"
+                        info["generation_error"] = f"{type(e).__name__}: {e}"
+                        info["traceback"] = traceback.format_exc()
+                return info
+        except Exception as e:
+            return {"error": str(e)}
+        finally:
+            conn.close()
+    return await asyncio.to_thread(_run)
+
+
 app.mount("/", StaticFiles(directory="static", html=True), name="static")
