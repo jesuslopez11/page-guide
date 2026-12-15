@@ -633,7 +633,12 @@ main {
 .peek-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0,0,0,0.6);
+  /* Darker and blurred — the app's own background is already near-black,
+     so a faint backdrop was nearly invisible against it, making this look
+     like it was just sitting inline in the page instead of popped up over
+     everything. */
+  background: rgba(0,0,0,0.8);
+  backdrop-filter: blur(3px);
   z-index: 200;
   display: flex;
   align-items: center;
@@ -646,9 +651,13 @@ main {
    (and blocking every click) even when it's not supposed to be open. */
 .peek-overlay[hidden] { display: none; }
 .peek-card {
-  background: var(--bg);
+  /* A lighter surface than the page's own near-black background, plus a
+     visible border and shadow, so the card clearly reads as "popped up,"
+     not like more content stacked into the regular page. */
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
+  box-shadow: 0 16px 48px rgba(0,0,0,0.5);
   width: 100%;
   max-width: 560px;
   max-height: 80vh;
