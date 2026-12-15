@@ -1567,13 +1567,18 @@ async function loadPage(index, forceRefresh) {
 
     state.cache[key] = accumulated;
 
+    // Captured before the peek icons go in below — .innerText would
+    // otherwise include their 👁 label, which gets read aloud as the
+    // literal word "eye" right in the middle of the explanation.
+    const speechText = div.innerText;
+
     // When several pages are shown together, each gets its own "Page N"
     // heading — add a peek icon next to each one so a specific page can be
     // read in isolation instead of only ever reading the whole group.
     addPeekIconsToHeadings(div, step);
 
     // Add TTS buttons below the explanation
-    addTTSBar(div.innerText);
+    addTTSBar(speechText);
 
     // Update the rolling summary in the background after the page is read
     updateSummary(index, step);
@@ -1628,8 +1633,12 @@ function render(markdown) {
   div.innerHTML = marked.parse(markdown);
   output.innerHTML = overviewHTML() + pageImagesHTML(getForwardStep(state.currentIndex));
   output.appendChild(div);
+
+  // Captured before the peek icons go in below — see the matching comment
+  // in loadPage() for why this has to happen in this order.
+  const speechText = div.innerText;
   addPeekIconsToHeadings(div, getForwardStep(state.currentIndex));
-  addTTSBar(div.innerText);
+  addTTSBar(speechText);
 
   // A cache hit skips straight here instead of through loadPage()'s
   // streaming path, which is also where the summary update normally gets
