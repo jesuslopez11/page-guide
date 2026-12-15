@@ -1333,31 +1333,12 @@ async function openPeek(index) {
   peekReadBtn.hidden = true;
   peekOverlay.hidden = false;
 
-  // Same "best available context" fallback as jumping normally does, but
-  // computed locally — never touches state.summary/state.glossary, so the
-  // reader's actual running context is completely untouched by a peek.
-  let localSummary = '';
-  for (let i = index - 1; i >= 0; i--) {
-    if (state.summaryCache[i]) { localSummary = state.summaryCache[i]; break; }
-  }
-  let localGlossary = {};
-  for (let i = index; i >= 0; i--) {
-    if (state.glossaryCache[i]) { localGlossary = state.glossaryCache[i]; break; }
-  }
-
+  // The actual book text for just this one page — not another AI-generated
+  // explanation (that's what "Read explanation" and "Read page text" are
+  // already for on the main page). A peek is meant to be instant and free:
+  // no AI call, straight to the real words, read aloud right away.
   try {
-    const res = await fetch('/explain', {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({
-        content_id:   state.contentId,
-        page_indices: [index],
-        mode:         state.mode,
-        summary:      localSummary,
-        language:     state.language,
-        glossary:     localGlossary,
-      }),
-    });
+    const res = await fetch(`/page-text?content_id=${state.contentId}&page_index=${index}`);
     if (!isCurrent()) return;
 
     if (!res.ok) {
@@ -1365,39 +1346,23 @@ async function openPeek(index) {
       return;
     }
 
-    const reader  = res.body.getReader();
-    const decoder = new TextDecoder();
-    let accumulated = '';
+    const data = await res.json();
+    if (!isCurrent()) return;
+
     const div = document.createElement('div');
     div.className = 'explanation';
+    div.textContent = data.text;
     peekBody.innerHTML = '';
     peekBody.appendChild(div);
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (!isCurrent()) { reader.cancel(); return; }
-      if (done) break;
-      for (const line of decoder.decode(value).split('\n')) {
-        if (!line.startsWith('data: ')) continue;
-        const payload = line.slice(6);
-        if (payload === '[DONE]') break;
-        try {
-          const obj = JSON.parse(payload);
-          if (obj.error) {
-            div.innerHTML = `<div class="error-box">${obj.error}</div>`;
-            return;
-          }
-          accumulated += obj.text;
-          div.innerHTML = marked.parse(accumulated);
-        } catch { /* ignore partial JSON */ }
-      }
-    }
-
-    if (!isCurrent()) return;
     peekReadBtn.hidden = false;
     peekReadBtn.dataset.label = '🔊 Read aloud';
     peekReadBtn.textContent   = peekReadBtn.dataset.label;
-    peekReadBtn.onclick = () => ttsPlay(peekReadBtn, div.innerText);
+    peekReadBtn.onclick = () => ttsPlay(peekReadBtn, data.text);
+
+    // Start reading it immediately — the whole point of a peek is to just
+    // hear this page right away, not tap yet another button after opening it.
+    ttsPlay(peekReadBtn, data.text);
   } catch {
     if (isCurrent()) peekBody.innerHTML = `<div class="error-box">Couldn't reach the server — check your connection and try again.</div>`;
   }
