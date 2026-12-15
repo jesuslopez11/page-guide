@@ -117,6 +117,14 @@ function showTTSError(msg) {
   bar.parentNode.insertBefore(el, bar.nextSibling);
 }
 
+// Where the live word-highlight panel belongs normally lives next to the
+// main page's own TTS bar — but audio started from the peek popup needs
+// that same panel to appear INSIDE the popup instead, or it visually
+// "leaks" out into the main page behind it. Peek sets this before playing
+// and clears it when closed; everywhere else, leaving it unset keeps the
+// original main-page behavior exactly as it was.
+let ttsPanelHost = null;
+
 function showReadingPanel(words) {
   document.getElementById('reading-panel')?.remove();
   const panel = document.createElement('div');
@@ -125,6 +133,13 @@ function showReadingPanel(words) {
   panel.innerHTML = words.map((w, i) =>
     `<span class="word" data-i="${i}">${w}</span>`
   ).join(' ');
+
+  if (ttsPanelHost) {
+    ttsPanelHost.innerHTML = '';
+    ttsPanelHost.appendChild(panel);
+    return panel;
+  }
+
   const bar = document.getElementById('tts-bar');
   // The overview box's own play button can be used before the page's TTS
   // bar exists yet (while the explanation is still loading) — fall back to
@@ -1360,6 +1375,11 @@ async function openPeek(index) {
     peekReadBtn.textContent   = peekReadBtn.dataset.label;
     peekReadBtn.onclick = () => ttsPlay(peekReadBtn, data.text);
 
+    // The shared word-highlight panel normally attaches itself next to the
+    // main page's TTS bar — redirect it into the popup instead, so playing
+    // audio from here doesn't leak that panel out into the page behind it.
+    ttsPanelHost = peekBody;
+
     // Start reading it immediately — the whole point of a peek is to just
     // hear this page right away, not tap yet another button after opening it.
     ttsPlay(peekReadBtn, data.text);
@@ -1373,6 +1393,7 @@ function closePeek() {
   stopAudio();
   peekOverlay.hidden = true;
   peekBody.innerHTML = '';
+  ttsPanelHost = null; // restore normal main-page behavior for the next play
 }
 
 peekClose.addEventListener('click', closePeek);
