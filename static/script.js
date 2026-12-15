@@ -763,6 +763,11 @@ const bookStats      = $('book-stats');
 const jumpInput      = $('jump-input');
 const jumpBtn        = $('jump-btn');
 const nearbyPages    = $('nearby-pages');
+const peekOverlay    = $('peek-overlay');
+const peekTitle      = $('peek-title');
+const peekBody       = $('peek-body');
+const peekClose      = $('peek-close');
+const peekReadBtn    = $('peek-read-btn');
 const skippedPages   = $('skipped-pages');
 const glossaryPanel  = $('glossary-panel');
 const depthBtns      = document.querySelectorAll('.depth-btn');
@@ -1262,11 +1267,122 @@ function updateNearbyPages() {
     const p  = state.pages[j];
     const el = document.createElement('div');
     el.className = 'page-item' + (step.includes(j) ? ' active' : '');
-    el.textContent = p.title;
+
+    const label = document.createElement('span');
+    label.textContent = p.title;
+    label.style.flex = '1';
+    label.style.minWidth = '0';
+    el.appendChild(label);
     el.addEventListener('click', () => { stopAutoPlay(); goToPage(j); closeSidebar(); });
+
+    // Quick look at this page's explanation without actually navigating
+    // there — your real spot and running summary stay exactly as they were.
+    const peekBtn = document.createElement('button');
+    peekBtn.className = 'page-peek-btn';
+    peekBtn.title = 'Peek at this page without leaving where you are';
+    peekBtn.textContent = '👁';
+    peekBtn.onclick = e => { e.stopPropagation(); openPeek(j); };
+    el.appendChild(peekBtn);
+
     nearbyPages.appendChild(el);
   }
 }
+
+let peekLoadToken = 0;
+
+async function openPeek(index) {
+  stopAudio(); // don't let peeked audio and the main page's audio overlap
+  const myToken = ++peekLoadToken;
+  const isCurrent = () => myToken === peekLoadToken;
+
+  const p = state.pages[index];
+  peekTitle.textContent = p.title;
+  peekBody.innerHTML = `
+    <div class="loading-wrap">
+      <div class="loading-dots"><span></span><span></span><span></span></div>
+    </div>`;
+  peekReadBtn.hidden = true;
+  peekOverlay.hidden = false;
+
+  // Same "best available context" fallback as jumping normally does, but
+  // computed locally — never touches state.summary/state.glossary, so the
+  // reader's actual running context is completely untouched by a peek.
+  let localSummary = '';
+  for (let i = index - 1; i >= 0; i--) {
+    if (state.summaryCache[i]) { localSummary = state.summaryCache[i]; break; }
+  }
+  let localGlossary = {};
+  for (let i = index; i >= 0; i--) {
+    if (state.glossaryCache[i]) { localGlossary = state.glossaryCache[i]; break; }
+  }
+
+  try {
+    const res = await fetch('/explain', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({
+        content_id:   state.contentId,
+        page_indices: [index],
+        mode:         state.mode,
+        summary:      localSummary,
+        language:     state.language,
+        glossary:     localGlossary,
+      }),
+    });
+    if (!isCurrent()) return;
+
+    if (!res.ok) {
+      peekBody.innerHTML = `<div class="error-box">Couldn't load that page (status ${res.status}).</div>`;
+      return;
+    }
+
+    const reader  = res.body.getReader();
+    const decoder = new TextDecoder();
+    let accumulated = '';
+    const div = document.createElement('div');
+    div.className = 'explanation';
+    peekBody.innerHTML = '';
+    peekBody.appendChild(div);
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (!isCurrent()) { reader.cancel(); return; }
+      if (done) break;
+      for (const line of decoder.decode(value).split('\n')) {
+        if (!line.startsWith('data: ')) continue;
+        const payload = line.slice(6);
+        if (payload === '[DONE]') break;
+        try {
+          const obj = JSON.parse(payload);
+          if (obj.error) {
+            div.innerHTML = `<div class="error-box">${obj.error}</div>`;
+            return;
+          }
+          accumulated += obj.text;
+          div.innerHTML = marked.parse(accumulated);
+        } catch { /* ignore partial JSON */ }
+      }
+    }
+
+    if (!isCurrent()) return;
+    peekReadBtn.hidden = false;
+    peekReadBtn.dataset.label = '🔊 Read aloud';
+    peekReadBtn.textContent   = peekReadBtn.dataset.label;
+    peekReadBtn.onclick = () => ttsPlay(peekReadBtn, div.innerText);
+  } catch {
+    if (isCurrent()) peekBody.innerHTML = `<div class="error-box">Couldn't reach the server — check your connection and try again.</div>`;
+  }
+}
+
+function closePeek() {
+  peekLoadToken++; // invalidate any still-in-flight peek request
+  stopAudio();
+  peekOverlay.hidden = true;
+  peekBody.innerHTML = '';
+}
+
+peekClose.addEventListener('click', closePeek);
+peekOverlay.addEventListener('click', e => { if (e.target === peekOverlay) closePeek(); });
 
 // Front-matter pages (copyright notice, ISBN, etc.) are skipped by Next/Prev,
 // but listed here so they're easy to jump to and double-check by hand.

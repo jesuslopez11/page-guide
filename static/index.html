@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Page Guide" />
 
-  <link rel="stylesheet" href="/style.css?v=16" />
+  <link rel="stylesheet" href="/style.css?v=17" />
 </head>
 <body>
 
@@ -103,7 +103,22 @@
     </div>
   </main>
 
+  <!-- Quick look at a single page's explanation without actually navigating
+       there — your real reading spot and running story summary never move. -->
+  <div id="peek-overlay" class="peek-overlay" hidden>
+    <div class="peek-card">
+      <div class="peek-header">
+        <span id="peek-title"></span>
+        <button id="peek-close" class="peek-close" title="Close">✕</button>
+      </div>
+      <div id="peek-body" class="peek-body"></div>
+      <div class="peek-footer">
+        <button id="peek-read-btn" class="tts-btn" hidden>🔊 Read aloud</button>
+      </div>
+    </div>
+  </div>
+
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-  <script src="/script.js?v=48"></script>
+  <script src="/script.js?v=49"></script>
 </body>
 </html>

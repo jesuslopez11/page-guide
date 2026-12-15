@@ -191,6 +191,10 @@ body {
   gap: 2px;
 }
 .page-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   padding: 6px 10px;
   border-radius: 6px;
   font-size: 13px;
@@ -623,6 +627,78 @@ main {
   z-index: 99;
 }
 .sidebar-overlay.visible { display: block; }
+
+/* "Peek" at a single page without navigating there — your real spot and
+   running summary never move, so this is just a modal on top. */
+.peek-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.6);
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+/* The `hidden` attribute's own display:none has the same specificity as the
+   class rule above, so without this, whichever loads later in the cascade
+   wins — meaning this could override `hidden` and leave the overlay visible
+   (and blocking every click) even when it's not supposed to be open. */
+.peek-overlay[hidden] { display: none; }
+.peek-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  width: 100%;
+  max-width: 560px;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.peek-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.peek-close {
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 16px;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+.peek-close:hover { color: var(--text); }
+.peek-body {
+  padding: 16px 18px;
+  overflow-y: auto;
+  flex: 1;
+}
+.peek-footer {
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+/* Little "peek" icon next to each page in the nearby-pages list — opens
+   that page's explanation without actually navigating there. */
+.page-peek-btn {
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 2px 4px;
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+.page-peek-btn:hover { opacity: 1; color: var(--accent); }
 
 /* ── Mobile ───────────────────────────────────────────────────────────────── */
 @media (max-width: 768px) {
