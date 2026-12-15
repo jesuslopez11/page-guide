@@ -1288,6 +1288,35 @@ function updateNearbyPages() {
   }
 }
 
+// When several pages are shown together, the prompt asks Claude to put a
+// short heading of exactly "Page <number>" on its own line before each
+// page's section (see build_system_prompt's multi-page note). Find those
+// headings in the rendered output and attach a peek icon to each one, so a
+// specific page in the group can be read in isolation. Deliberately an
+// exact full-text match (not just "starts with") — a paragraph that
+// happens to start with "Page 12" but keeps going is real prose, not a
+// heading, and shouldn't get a button glued onto it.
+function addPeekIconsToHeadings(container, step) {
+  if (step.length <= 1) return;
+  container.querySelectorAll('*').forEach(el => {
+    if (el.querySelector('*')) return; // only leaf elements can BE a heading
+    if (el.classList.contains('inline-peek-btn')) return;
+    const text = el.textContent.trim();
+    const m = text.match(/^Pages?\s+(\d+)$/i);
+    if (!m) return;
+    const pageNum = parseInt(m[1], 10);
+    const idx = state.pages.findIndex(p => p.page_num === pageNum);
+    if (idx === -1 || !step.includes(idx)) return;
+
+    const btn = document.createElement('button');
+    btn.className = 'inline-peek-btn';
+    btn.textContent = '👁';
+    btn.title = 'Read just this page on its own';
+    btn.onclick = e => { e.stopPropagation(); openPeek(idx); };
+    el.appendChild(btn);
+  });
+}
+
 let peekLoadToken = 0;
 
 async function openPeek(index) {
@@ -1552,6 +1581,11 @@ async function loadPage(index, forceRefresh) {
 
     state.cache[key] = accumulated;
 
+    // When several pages are shown together, each gets its own "Page N"
+    // heading — add a peek icon next to each one so a specific page can be
+    // read in isolation instead of only ever reading the whole group.
+    addPeekIconsToHeadings(div, step);
+
     // Add TTS buttons below the explanation
     addTTSBar(div.innerText);
 
@@ -1608,6 +1642,7 @@ function render(markdown) {
   div.innerHTML = marked.parse(markdown);
   output.innerHTML = overviewHTML() + pageImagesHTML(getForwardStep(state.currentIndex));
   output.appendChild(div);
+  addPeekIconsToHeadings(div, getForwardStep(state.currentIndex));
   addTTSBar(div.innerText);
 
   // A cache hit skips straight here instead of through loadPage()'s

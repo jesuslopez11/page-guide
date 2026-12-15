@@ -700,6 +700,19 @@ main {
 }
 .page-peek-btn:hover { opacity: 1; color: var(--accent); }
 
+/* Same idea, but glued onto a "Page N" heading inside a multi-page
+   explanation, so that one page can be read on its own. */
+.inline-peek-btn {
+  background: none;
+  border: none;
+  font-size: 15px;
+  cursor: pointer;
+  margin-left: 8px;
+  opacity: 0.6;
+  vertical-align: middle;
+}
+.inline-peek-btn:hover { opacity: 1; }
+
 /* ── Mobile ───────────────────────────────────────────────────────────────── */
 @media (max-width: 768px) {
 
