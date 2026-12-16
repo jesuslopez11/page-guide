@@ -42,6 +42,7 @@ const state = {
   hasPageImages: false,
   documentUrl:   '',
   autoPlay:      false,
+  autoPlayText:  false, // same idea as autoPlay, but for the raw page text instead of the AI explanation
 };
 
 // ── Audio / TTS ────────────────────────────────────────────────────────────────
@@ -620,6 +621,19 @@ function addTTSBar(explanationText) {
     }
   };
 
+  // Small on purpose — same idea as the big "Auto-play" button up top, but
+  // for the raw page text instead of the explanation, and tucked in here
+  // since it's a much less common thing to want.
+  const btnAutoPlayText = document.createElement('button');
+  btnAutoPlayText.className = 'tts-btn tts-skip-btn' + (state.autoPlayText ? ' active' : '');
+  btnAutoPlayText.id = 'tts-autoplay-text';
+  btnAutoPlayText.title = "Auto-play page text — reads each page's raw text aloud, then moves to the next";
+  btnAutoPlayText.textContent = state.autoPlayText ? '⏹' : '▶';
+  btnAutoPlayText.onclick = () => {
+    if (state.autoPlayText) stopAutoPlayText();
+    else startAutoPlayText(btnPage);
+  };
+
   const btnSkipBack = document.createElement('button');
   btnSkipBack.className = 'tts-btn tts-skip-btn';
   btnSkipBack.id = 'tts-skip-back';
@@ -673,6 +687,7 @@ function addTTSBar(explanationText) {
   bar.appendChild(btnSummary);
   bar.appendChild(btnExp);
   bar.appendChild(btnPage);
+  bar.appendChild(btnAutoPlayText);
   bar.appendChild(btnSkipBack);
   bar.appendChild(btnSkipForward);
   bar.appendChild(btnRepeat);
@@ -687,6 +702,9 @@ function addTTSBar(explanationText) {
   // stream or cache hit both call addTTSBar), if auto-play is on, read it
   // and chain to the next page when the speech naturally ends.
   if (state.autoPlay) playWithAutoChain(btnExp, explanationText);
+
+  // Same idea, but for the raw page text — see startAutoPlayText().
+  if (state.autoPlayText) playPageTextWithAutoChain(btnPage);
 }
 
 // Shared by both triggers — the automatic per-page kick-off in addTTSBar()
@@ -704,6 +722,7 @@ function playWithAutoChain(btn, text) {
 }
 
 function startAutoPlay() {
+  if (state.autoPlayText) stopAutoPlayText(); // only one auto-play mode at a time
   state.autoPlay = true;
   autoPlayBtn.textContent = '⏹ Stop auto-play';
   autoPlayBtn.classList.add('active');
@@ -723,6 +742,51 @@ function stopAutoPlay() {
   autoPlayBtn.textContent = '▶ Auto-play';
   autoPlayBtn.classList.remove('active');
   stopAudio();
+}
+
+// Mirror of startAutoPlay/stopAutoPlay/advanceAutoPlay above, but for the
+// raw page text instead of the AI explanation — kept as a small, separate
+// toggle in the TTS bar rather than the big top button, since it's a much
+// less common thing to want.
+function startAutoPlayText(btnPage) {
+  if (state.autoPlay) stopAutoPlay(); // only one auto-play mode at a time
+  state.autoPlayText = true;
+  const toggle = document.getElementById('tts-autoplay-text');
+  if (toggle) { toggle.textContent = '⏹'; toggle.classList.add('active'); }
+  playPageTextWithAutoChain(btnPage);
+}
+
+function stopAutoPlayText() {
+  state.autoPlayText = false;
+  const toggle = document.getElementById('tts-autoplay-text');
+  if (toggle) { toggle.textContent = '▶'; toggle.classList.remove('active'); }
+  stopAudio();
+}
+
+async function playPageTextWithAutoChain(btn) {
+  const pageAtStart = state.currentIndex;
+  btn.textContent = '⏳ Loading…';
+  btn.disabled = true;
+  try {
+    const step  = getForwardStep(state.currentIndex);
+    const texts = await Promise.all(step.map(async i => {
+      const res = await fetch(`/page-text?content_id=${state.contentId}&page_index=${i}`);
+      const data = await res.json();
+      return data.text;
+    }));
+    btn.disabled = false;
+    btn.textContent = btn.dataset.label;
+    ttsPlay(btn, texts.join('\n\n'), errored => {
+      // Guard against a cancelled/stale utterance's end event firing after
+      // the user already stopped this or navigated elsewhere by hand.
+      if (!state.autoPlayText || state.currentIndex !== pageAtStart) return;
+      if (errored) { stopAutoPlayText(); return; }
+      advanceAutoPlayText();
+    });
+  } catch {
+    btn.disabled = false;
+    btn.textContent = btn.dataset.label;
+  }
 }
 
 // A "step" is the group of consecutive pages explained together, sized by
@@ -764,6 +828,16 @@ function advanceAutoPlay() {
   const nextStart = step[step.length - 1] + 1;
   if (nextStart >= state.pages.length) {
     stopAutoPlay(); // reached the end of the book
+    return;
+  }
+  goToPage(nextStart);
+}
+
+function advanceAutoPlayText() {
+  const step = getForwardStep(state.currentIndex);
+  const nextStart = step[step.length - 1] + 1;
+  if (nextStart >= state.pages.length) {
+    stopAutoPlayText(); // reached the end of the book
     return;
   }
   goToPage(nextStart);
