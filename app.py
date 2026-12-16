@@ -469,10 +469,20 @@ def extract_comic_pages(file_path: str) -> list[dict]:
     return pages
 
 
+def _strip_null_bytes(text: str) -> str:
+    """Some PDFs (especially ones run through third-party conversion tools)
+    have stray NUL characters embedded in their extracted text — Postgres's
+    text/JSON columns can't store those at all, so saving a book containing
+    one to the library silently failed: the upload itself still worked (the
+    current reading session never touches the database), but the book just
+    never showed up afterward, with no error ever surfacing to the reader."""
+    return text.replace("\x00", "")
+
+
 def _pdf_pages_from_doc(doc) -> list[dict]:
     pages = []
     for i in range(len(doc)):
-        text = doc[i].get_text().strip()
+        text = _strip_null_bytes(doc[i].get_text().strip())
         if len(text) > 80:
             pages.append({
                 "index": len(pages),
@@ -554,6 +564,7 @@ def generate_cover_thumbnail(file_bytes: bytes | None, suffix: str | None) -> by
 
 
 def extract_text_pages(content: str, words_per_page: int = 300) -> list[dict]:
+    content = _strip_null_bytes(content)
     words = content.split()
     pages = []
     for i in range(0, len(words), words_per_page):
