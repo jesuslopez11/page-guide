@@ -628,7 +628,14 @@ function addTTSBar(explanationText) {
   btnAutoPlayText.className = 'tts-btn tts-skip-btn' + (state.autoPlayText ? ' active' : '');
   btnAutoPlayText.id = 'tts-autoplay-text';
   btnAutoPlayText.title = "Auto-play page text — reads each page's raw text aloud, then moves to the next";
-  btnAutoPlayText.textContent = state.autoPlayText ? '■' : '▶';
+  // Every .tts-btn gets its label restored from dataset.label whenever
+  // audio resets (stopAudio() does this for every button in the bar, not
+  // just the one that was playing) — this toggle never set dataset.label
+  // at all, so each reset wiped it to nothing. Keep dataset.label in sync
+  // with whatever this button should currently say, not just its initial
+  // text, since the label itself changes between the on/off states.
+  btnAutoPlayText.dataset.label = state.autoPlayText ? '■ Auto' : '▶ Auto';
+  btnAutoPlayText.textContent   = btnAutoPlayText.dataset.label;
   btnAutoPlayText.onclick = () => {
     if (state.autoPlayText) stopAutoPlayText();
     else startAutoPlayText(btnPage);
@@ -752,18 +759,27 @@ function startAutoPlayText(btnPage) {
   if (state.autoPlay) stopAutoPlay(); // only one auto-play mode at a time
   state.autoPlayText = true;
   const toggle = document.getElementById('tts-autoplay-text');
-  // ■ (plain black square) instead of ⏹ (the "media control" stop symbol) —
-  // ⏹ has no glyph in some phones' fonts and renders as nothing at all,
-  // which looked like the whole button had vanished on an icon-only toggle
-  // with no text label to fall back on.
-  if (toggle) { toggle.textContent = '■'; toggle.classList.add('active'); }
+  // dataset.label has to change too, not just textContent — stopAudio()
+  // (which runs every time a new utterance starts, cancelling whatever was
+  // playing before it) resets every .tts-btn's label FROM dataset.label,
+  // so leaving it stale here meant the very next playback would wipe this
+  // right back to whatever it was before.
+  if (toggle) {
+    toggle.dataset.label = '■ Auto';
+    toggle.textContent   = toggle.dataset.label;
+    toggle.classList.add('active');
+  }
   playPageTextWithAutoChain(btnPage);
 }
 
 function stopAutoPlayText() {
   state.autoPlayText = false;
   const toggle = document.getElementById('tts-autoplay-text');
-  if (toggle) { toggle.textContent = '▶'; toggle.classList.remove('active'); }
+  if (toggle) {
+    toggle.dataset.label = '▶ Auto';
+    toggle.textContent   = toggle.dataset.label;
+    toggle.classList.remove('active');
+  }
   stopAudio();
 }
 
