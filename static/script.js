@@ -628,7 +628,7 @@ function addTTSBar(explanationText) {
   btnAutoPlayText.className = 'tts-btn tts-skip-btn' + (state.autoPlayText ? ' active' : '');
   btnAutoPlayText.id = 'tts-autoplay-text';
   btnAutoPlayText.title = "Auto-play page text — reads each page's raw text aloud, then moves to the next";
-  btnAutoPlayText.textContent = state.autoPlayText ? '⏹' : '▶';
+  btnAutoPlayText.textContent = state.autoPlayText ? '■' : '▶';
   btnAutoPlayText.onclick = () => {
     if (state.autoPlayText) stopAutoPlayText();
     else startAutoPlayText(btnPage);
@@ -752,7 +752,11 @@ function startAutoPlayText(btnPage) {
   if (state.autoPlay) stopAutoPlay(); // only one auto-play mode at a time
   state.autoPlayText = true;
   const toggle = document.getElementById('tts-autoplay-text');
-  if (toggle) { toggle.textContent = '⏹'; toggle.classList.add('active'); }
+  // ■ (plain black square) instead of ⏹ (the "media control" stop symbol) —
+  // ⏹ has no glyph in some phones' fonts and renders as nothing at all,
+  // which looked like the whole button had vanished on an icon-only toggle
+  // with no text label to fall back on.
+  if (toggle) { toggle.textContent = '■'; toggle.classList.add('active'); }
   playPageTextWithAutoChain(btnPage);
 }
 
