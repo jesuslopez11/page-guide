@@ -4,6 +4,7 @@ anthropic
 pymupdf
 python-multipart
 requests
+httpx
 Pillow
 beautifulsoup4
 psycopg2-binary

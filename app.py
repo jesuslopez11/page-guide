@@ -647,6 +647,114 @@ def normalize_language(value: str) -> str:
     return value if value in LANGUAGE_NAMES else "english"
 
 
+# ── Optional alternate AI backend ────────────────────────────────────────────
+# Every page explanation (and the smaller background calls — summary,
+# glossary, book overview, front-matter detection) runs through Claude by
+# default. Setting GEMINI_API_KEY switches ALL of them to Google's Gemini
+# instead, with zero other changes needed — useful if Claude usage ever runs
+# low and a free-tier fallback is wanted. Leaving the key unset keeps
+# everything exactly as it's always worked.
+#
+# Double-check this model name is still current at aistudio.google.com
+# before relying on it long-term — Google renames/retires model versions
+# over time, and this is just whatever was current when this was written.
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+
+def gemini_api_key() -> str:
+    return os.getenv("GEMINI_API_KEY", "")
+
+
+def _claude_content_to_gemini_parts(content) -> list[dict]:
+    """Every call site already builds its message content in Claude's shape
+    — either a plain string, or a list of {"type": "text"/"image", ...}
+    blocks for vision (comics). Translating that into Gemini's own `parts`
+    format here means nothing else in this file needs to know or care which
+    AI is actually answering."""
+    if isinstance(content, str):
+        return [{"text": content}]
+    parts = []
+    for block in content:
+        if block["type"] == "text":
+            parts.append({"text": block["text"]})
+        elif block["type"] == "image":
+            parts.append({
+                "inline_data": {
+                    "mime_type": block["source"]["media_type"],
+                    "data": block["source"]["data"],
+                }
+            })
+    return parts
+
+
+def call_gemini(content, max_tokens: int, system_prompt: str | None = None) -> str:
+    """Non-streaming text generation via Gemini — a drop-in alternative to
+    client.messages.create(...).content[0].text.strip(), used at every call
+    site that pattern appears once GEMINI_API_KEY is set."""
+    import requests
+    body = {
+        "contents": [{"role": "user", "parts": _claude_content_to_gemini_parts(content)}],
+        "generationConfig": {"maxOutputTokens": max_tokens},
+    }
+    if system_prompt:
+        body["system_instruction"] = {"parts": [{"text": system_prompt}]}
+    r = requests.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
+        headers={"x-goog-api-key": gemini_api_key(), "Content-Type": "application/json"},
+        json=body,
+        timeout=60,
+    )
+    if not r.ok:
+        raise Exception(f"Gemini {r.status_code}: {r.text}")
+    data = r.json()
+    return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+
+
+async def stream_gemini_chunks(system_prompt: str, content, max_tokens: int, request: Request, result_info: dict):
+    """Async-generator equivalent of async_client.messages.stream(...)
+    .text_stream, for /explain's streaming path. Reports back through
+    result_info (populated by the time the generator exhausts) instead of a
+    return value, since an async generator can only ever yield — mirrors
+    exactly what the Claude path reports via stream.get_final_message()."""
+    import httpx
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:streamGenerateContent"
+    body = {
+        "contents": [{"role": "user", "parts": _claude_content_to_gemini_parts(content)}],
+        "generationConfig": {"maxOutputTokens": max_tokens},
+        "system_instruction": {"parts": [{"text": system_prompt}]},
+    }
+    async with httpx.AsyncClient(timeout=120.0) as http_client:
+        async with http_client.stream(
+            "POST", url, params={"alt": "sse"},
+            headers={"x-goog-api-key": gemini_api_key(), "Content-Type": "application/json"},
+            json=body,
+        ) as resp:
+            if resp.status_code >= 400:
+                error_body = await resp.aread()
+                raise Exception(f"Gemini {resp.status_code}: {error_body.decode(errors='ignore')}")
+            async for line in resp.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                payload = line[len("data: "):].strip()
+                if not payload:
+                    continue
+                chunk = json.loads(payload)
+                candidates = chunk.get("candidates") or []
+                if not candidates:
+                    continue
+                cand = candidates[0]
+                if cand.get("finishReason"):
+                    result_info["cut_off"] = cand["finishReason"] == "MAX_TOKENS"
+                for part in cand.get("content", {}).get("parts", []):
+                    if "text" in part:
+                        # Same disconnect check as the Claude path — stop
+                        # burning API time the moment the client gives up.
+                        if await request.is_disconnected():
+                            result_info["disconnected"] = True
+                            return
+                        yield part["text"]
+
+
 def generate_book_overview(pages: list[dict], language: str = "english") -> str:
     """Quick one-time call on upload to understand what the book is about."""
     is_comic = bool(pages and pages[0].get("image_data"))
@@ -673,29 +781,25 @@ def generate_book_overview(pages: list[dict], language: str = "english") -> str:
                 f"Write in plain, casual {lang_name}. No markdown. No bullet points. No headers. No bold. Just plain sentences."
             ),
         })
-        msg = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=250,
-            messages=[{"role": "user", "content": content}],
-        )
     else:
         sample = "\n\n---\n\n".join(
             f'{p["title"]}:\n{p["text"][:1500]}'
             for p in pages[:8]
         )
-        msg = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=250,
-            messages=[{
-                "role": "user",
-                "content": (
-                    f"Here are the first few pages of a book:\n\n{sample}\n\n"
-                    "Write 3-4 casual sentences: what is this book about, who are the main "
-                    "characters, and what central conflict or question is being set up? "
-                    f"Write in plain, casual {lang_name}. No markdown. No bullet points. No headers. No bold. Just plain sentences."
-                ),
-            }],
+        content = (
+            f"Here are the first few pages of a book:\n\n{sample}\n\n"
+            "Write 3-4 casual sentences: what is this book about, who are the main "
+            "characters, and what central conflict or question is being set up? "
+            f"Write in plain, casual {lang_name}. No markdown. No bullet points. No headers. No bold. Just plain sentences."
         )
+
+    if gemini_api_key():
+        return call_gemini(content, max_tokens=250)
+    msg = client.messages.create(
+        model="claude-haiku-4-5-20251001",
+        max_tokens=250,
+        messages=[{"role": "user", "content": content}],
+    )
     return msg.content[0].text.strip()
 
 
@@ -714,32 +818,33 @@ def classify_front_matter(pages: list[dict]) -> set[int]:
     numbered = "\n\n---\n\n".join(
         f'Page {p["index"]}:\n{p["text"][:800]}' for p in candidates
     )
+    content = (
+        f"Here are the first few pages of a book:\n\n{numbered}\n\n"
+        "Which of these pages are pure publisher/reference front matter, "
+        "with nothing a reader would actually want explained? That "
+        "includes: a copyright notice, ISBN, 'all rights reserved,' "
+        "printing/edition history, publisher imprint information, and "
+        "a list of the author's other books or other books in the "
+        "series ('Also by...', 'Books by this author', etc.).\n\n"
+        "Do NOT include a title page with just the book/author name, a "
+        "dedication, a table of contents, or anything with real written "
+        "content — personal introductions, forewords, author's notes, "
+        "and prologues all count as real content and must NOT be listed, "
+        "even if they mention the publisher in passing.\n\n"
+        "Reply with ONLY a comma-separated list of the page numbers to "
+        "skip (using the numbers above), or 'none' if none qualify. "
+        "No explanation, nothing else."
+    )
     try:
-        msg = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=100,
-            messages=[{
-                "role": "user",
-                "content": (
-                    f"Here are the first few pages of a book:\n\n{numbered}\n\n"
-                    "Which of these pages are pure publisher/reference front matter, "
-                    "with nothing a reader would actually want explained? That "
-                    "includes: a copyright notice, ISBN, 'all rights reserved,' "
-                    "printing/edition history, publisher imprint information, and "
-                    "a list of the author's other books or other books in the "
-                    "series ('Also by...', 'Books by this author', etc.).\n\n"
-                    "Do NOT include a title page with just the book/author name, a "
-                    "dedication, a table of contents, or anything with real written "
-                    "content — personal introductions, forewords, author's notes, "
-                    "and prologues all count as real content and must NOT be listed, "
-                    "even if they mention the publisher in passing.\n\n"
-                    "Reply with ONLY a comma-separated list of the page numbers to "
-                    "skip (using the numbers above), or 'none' if none qualify. "
-                    "No explanation, nothing else."
-                ),
-            }],
-        )
-        reply = msg.content[0].text.strip()
+        if gemini_api_key():
+            reply = call_gemini(content, max_tokens=100)
+        else:
+            msg = client.messages.create(
+                model="claude-haiku-4-5-20251001",
+                max_tokens=100,
+                messages=[{"role": "user", "content": content}],
+            )
+            reply = msg.content[0].text.strip()
         import re
         found = {int(n) for n in re.findall(r"\d+", reply)}
         valid_indices = {p["index"] for p in candidates}
@@ -1390,48 +1495,55 @@ async def explain(req: ExplainRequest, request: Request):
     else:
         message_content = user_msg
 
+    async def stream_claude_chunks(result_info: dict):
+        async with async_client.messages.stream(
+            model=model,
+            max_tokens=max_output_tokens,
+            system=system_prompt,
+            messages=[{"role": "user", "content": message_content}],
+            timeout=120.0,
+        ) as stream:
+            async for text in stream.text_stream:
+                # Stop burning API time and server resources the moment the
+                # client gives up (navigated away, closed the tab) instead of
+                # running the full generation regardless — this is what was
+                # piling up under rapid navigation and starving out new
+                # requests on a resource-limited instance.
+                if await request.is_disconnected():
+                    result_info["disconnected"] = True
+                    return
+                yield text
+            final = await stream.get_final_message()
+            result_info["cut_off"] = final.stop_reason == "max_tokens"
+
     async def generate():
         full_text = []
+        result_info = {"disconnected": False, "cut_off": False}
         try:
-            disconnected = False
-            async with async_client.messages.stream(
-                model=model,
-                max_tokens=max_output_tokens,
-                system=system_prompt,
-                messages=[{"role": "user", "content": message_content}],
-                timeout=120.0,
-            ) as stream:
-                async for text in stream.text_stream:
-                    # Stop burning Claude API time and server resources the
-                    # moment the client gives up (navigated away, closed the
-                    # tab) instead of running the full generation regardless —
-                    # this is what was piling up under rapid navigation and
-                    # starving out new requests on a resource-limited instance.
-                    if await request.is_disconnected():
-                        disconnected = True
-                        break
-                    full_text.append(text)
-                    yield f"data: {json.dumps({'text': text})}\n\n"
+            chunk_source = (
+                stream_gemini_chunks(system_prompt, message_content, max_output_tokens, request, result_info)
+                if gemini_api_key() else
+                stream_claude_chunks(result_info)
+            )
+            async for text in chunk_source:
+                full_text.append(text)
+                yield f"data: {json.dumps({'text': text})}\n\n"
 
-                # Even with the scaled-up ceiling above, say so plainly if a
-                # reply still ran out of room, instead of silently ending
-                # mid-sentence and leaving the reader to wonder what happened.
-                cut_off = False
-                if not disconnected:
-                    final = await stream.get_final_message()
-                    if final.stop_reason == "max_tokens":
-                        cut_off = True
-                        note = (
-                            "\n\n_(This ran longer than expected and got cut off here — "
-                            "try fewer pages at a time, or tap re-explain to try again.)_"
-                        )
-                        yield f"data: {json.dumps({'text': note})}\n\n"
+            # Even with the scaled-up ceiling above, say so plainly if a
+            # reply still ran out of room, instead of silently ending
+            # mid-sentence and leaving the reader to wonder what happened.
+            if result_info["cut_off"]:
+                note = (
+                    "\n\n_(This ran longer than expected and got cut off here — "
+                    "try fewer pages at a time, or tap re-explain to try again.)_"
+                )
+                yield f"data: {json.dumps({'text': note})}\n\n"
 
-                # Only cache a complete, successful reply — never a cut-off
-                # or interrupted one, or the next person to land on this
-                # page would just get served that same broken version.
-                if not disconnected and not cut_off and content_hash:
-                    await asyncio.to_thread(save_cached_explanation, content_hash, cache_key, "".join(full_text))
+            # Only cache a complete, successful reply — never a cut-off
+            # or interrupted one, or the next person to land on this
+            # page would just get served that same broken version.
+            if not result_info["disconnected"] and not result_info["cut_off"] and content_hash:
+                await asyncio.to_thread(save_cached_explanation, content_hash, cache_key, "".join(full_text))
             yield "data: [DONE]\n\n"
         except Exception as e:
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
@@ -1511,12 +1623,15 @@ async def summarize(req: SummarizeRequest):
             ) + "\n\n"
         content = f"{summary_prefix}{pages_blob}{instructions}"
 
-    msg = client.messages.create(
-        model="claude-haiku-4-5-20251001",
-        max_tokens=400,
-        messages=[{"role": "user", "content": content}],
-    )
-    reply = msg.content[0].text.strip()
+    if gemini_api_key():
+        reply = call_gemini(content, max_tokens=400)
+    else:
+        msg = client.messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=400,
+            messages=[{"role": "user", "content": content}],
+        )
+        reply = msg.content[0].text.strip()
 
     # Split the two sections back apart — tolerate the model omitting the
     # "SUMMARY:"/"GLOSSARY:" labels themselves, just not the split between them.
@@ -1590,18 +1705,22 @@ async def skim(req: SkimRequest):
                 "No setup, no 'on this page' framing, just the gist. Return only those sentences, nothing else."
             ),
         })
-        msg = client.messages.create(model="claude-haiku-4-5-20251001", max_tokens=100, messages=[{"role": "user", "content": content}])
     else:
         pages_blob = "\n\n".join(f'Page {p["page_num"]}:\n{p["text"][:2000]}' for p in group)
-        prompt = (
+        content = (
             f"{context_prefix}{pages_blob}\n\n"
             f"In 1-2 short, casual {lang_name} sentences, just say what happens on {coverage} — enough for "
             "someone to decide whether to actually read it or skip ahead. No setup, no 'on this page' "
             "framing, just the gist. Return only those sentences, nothing else."
         )
-        msg = client.messages.create(model="claude-haiku-4-5-20251001", max_tokens=100, messages=[{"role": "user", "content": prompt}])
 
-    return {"summary": msg.content[0].text.strip()}
+    if gemini_api_key():
+        skim_text = call_gemini(content, max_tokens=100)
+    else:
+        msg = client.messages.create(model="claude-haiku-4-5-20251001", max_tokens=100, messages=[{"role": "user", "content": content}])
+        skim_text = msg.content[0].text.strip()
+
+    return {"summary": skim_text}
 
 
 DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"  # ElevenLabs "Rachel" (English)
@@ -1836,6 +1955,8 @@ async def debug_key():
     return {
         "google_tts":  preview(os.getenv("GOOGLE_TTS_API_KEY", "")),
         "elevenlabs":  preview(os.getenv("ELEVENLABS_API_KEY", "")),
+        "gemini":      preview(os.getenv("GEMINI_API_KEY", "")),
+        "gemini_model": GEMINI_MODEL,
     }
 
 
