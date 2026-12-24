@@ -316,20 +316,40 @@ def load_library_file(content_hash: str):
     try:
         with conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT title, filename, suffix, file_bytes, original_url, overview, skip_indices, pages "
+                "SELECT title, filename, suffix, original_url, overview, skip_indices, pages "
                 "FROM reading_progress WHERE content_hash = %s",
                 (content_hash,),
             )
             row = cur.fetchone()
             if not row:
                 return None
+            title, filename, suffix, original_url, overview, skip_indices, pages = row
+
+            # The original file is only ever needed again for two things:
+            # rendering PDF/comic page images (a plain text book never
+            # renders images from it at all), or re-extracting pages the
+            # very first time a book's breakdown hasn't been cached yet.
+            # Pulling it back out of the database on every single reopen
+            # regardless was pure waste for an already-cached text book —
+            # for a long one, the single biggest thing driving up database
+            # network transfer, which is a real, billed quota.
+            needs_file_bytes = suffix in {".pdf", ".cbz", ".cbr"} or pages is None
+            file_bytes = None
+            if needs_file_bytes:
+                cur.execute(
+                    "SELECT file_bytes FROM reading_progress WHERE content_hash = %s",
+                    (content_hash,),
+                )
+                fb_row = cur.fetchone()
+                file_bytes = bytes(fb_row[0]) if fb_row and fb_row[0] is not None else None
+
             return {
-                "title": row[0], "filename": row[1], "suffix": row[2],
-                "file_bytes": bytes(row[3]) if row[3] is not None else None,
-                "original_url": row[4],
-                "overview": row[5],
-                "skip_indices": row[6],  # already a parsed list (JSONB) — None means "not cached yet"
-                "pages": row[7],         # already a parsed list (JSONB) — None means "not cached yet"
+                "title": title, "filename": filename, "suffix": suffix,
+                "file_bytes": file_bytes,
+                "original_url": original_url,
+                "overview": overview,
+                "skip_indices": skip_indices,  # already a parsed list (JSONB) — None means "not cached yet"
+                "pages": pages,                # already a parsed list (JSONB) — None means "not cached yet"
             }
     except Exception:
         return None
@@ -1066,9 +1086,9 @@ def build_system_prompt(mode: str, num_pages: int, lang_name: str, checkpoint: b
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 async def build_content_from_bytes(
-    raw: bytes, suffix: str, title: str, language: str,
+    raw: bytes | None, suffix: str, title: str, language: str,
     cached_overview: str | None = None, cached_skip_indices: list | None = None,
-    cached_pages: list | None = None,
+    cached_pages: list | None = None, known_content_hash: str | None = None,
 ) -> tuple[dict, str, str, list, list]:
     """Shared by /upload (a fresh file) and /library/open (reopening a
     previously saved one) — turns raw file bytes into the same response
@@ -1137,14 +1157,28 @@ async def build_content_from_bytes(
             p["skip"] = p["index"] in skip_indices
 
     content_id = str(uuid.uuid4())
-    content_hash = hashlib.sha256(raw).hexdigest()
+    # A reopen already knows its own content_hash (that's the lookup key
+    # that found this book in the first place) — only hash raw bytes for a
+    # genuinely fresh upload, which always has them.
+    content_hash = known_content_hash or hashlib.sha256(raw).hexdigest()
     saved = await asyncio.to_thread(get_saved_progress, content_hash)
+    # raw is None exactly when the caller skipped pulling the original file
+    # back out of the database (a reopened text book whose pages are
+    # already cached, so the file itself is never needed for anything) —
+    # reconstruct an equivalent full-text view from the cached pages
+    # instead of the original bytes, for the "Open ↗" button.
+    if raw is not None:
+        raw_text = raw.decode("utf-8", errors="ignore") if suffix in {".txt", ".md"} else None
+    elif suffix in {".txt", ".md"}:
+        raw_text = "\n\n".join(p["text"] for p in pages)
+    else:
+        raw_text = None
     remember_content(content_id, {
         "title": title,
         "pages": pages,
         "overview": overview,
         "pdf_bytes": raw if suffix == ".pdf" else None,
-        "raw_text": raw.decode("utf-8", errors="ignore") if suffix in {".txt", ".md"} else None,
+        "raw_text": raw_text,
         "original_url": None,
         "content_hash": content_hash,
     })
@@ -1320,12 +1354,16 @@ async def open_from_library(req: LibraryOpenRequest):
     if not record:
         raise HTTPException(404, "That book isn't in your library.")
 
-    if record["file_bytes"] is not None:
+    # A file-backed entry always has a suffix (set at upload time), even a
+    # cached reopen whose file_bytes just weren't pulled from the database
+    # this time — file_bytes being None no longer means "nothing was ever
+    # saved," only suffix does.
+    if record["suffix"] is not None:
         title = record["filename"] or record["title"] or "Untitled"
         response, content_hash, overview, skip_indices, pages = await build_content_from_bytes(
-            record["file_bytes"], record["suffix"] or ".txt", title, req.language,
+            record["file_bytes"], record["suffix"], title, req.language,
             cached_overview=record["overview"], cached_skip_indices=record["skip_indices"],
-            cached_pages=record["pages"],
+            cached_pages=record["pages"], known_content_hash=req.content_hash,
         )
         if record["pages"] is None:
             # First reopen since page-caching existed for this book — now
