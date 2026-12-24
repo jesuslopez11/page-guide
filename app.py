@@ -48,6 +48,36 @@ content_store: "OrderedDict[str, dict]" = OrderedDict()
 MAX_CONTENT_STORE_ENTRIES = 6
 
 
+async def ensure_pages_loaded(content_id: str, indices: list[int], prefetch_ahead: int = 10) -> None:
+    """Pages freshly extracted from an upload already have their real text
+    (and image data, for a comic); pages that came from reopening a cached
+    book only carry lightweight metadata until this fills them in. Fetches
+    just the requested pages plus a small window ahead — for smoother
+    forward reading — straight from the database, never the whole book. A
+    no-op once a page's real data has already been loaded once.
+
+    Must be called before anything reads a page's "text" or "image_data" —
+    including an `is_comic = bool(page.get("image_data"))` check, which a
+    metadata-only page would otherwise answer wrong."""
+    store = content_store.get(content_id)
+    if not store:
+        return
+    pages = store.get("pages")
+    content_hash = store.get("content_hash")
+    if not pages or not content_hash or not indices:
+        return
+    window_start = max(0, min(indices))
+    window_end = min(len(pages), max(indices) + 1 + prefetch_ahead)
+    wanted = set(indices) | set(range(window_start, window_end))
+    missing = sorted(i for i in wanted if 0 <= i < len(pages) and "text" not in pages[i])
+    if not missing:
+        return
+    fetched = await asyncio.to_thread(fetch_pages_range, content_hash, missing)
+    for idx, page_data in fetched.items():
+        if 0 <= idx < len(pages):
+            pages[idx].update(page_data)
+
+
 def remember_content(content_id: str, data: dict) -> None:
     content_store[content_id] = data
     while len(content_store) > MAX_CONTENT_STORE_ENTRIES:
@@ -316,14 +346,33 @@ def load_library_file(content_hash: str):
     try:
         with conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT title, filename, suffix, original_url, overview, skip_indices, pages "
+                "SELECT title, filename, suffix, original_url, overview, skip_indices "
                 "FROM reading_progress WHERE content_hash = %s",
                 (content_hash,),
             )
             row = cur.fetchone()
             if not row:
                 return None
-            title, filename, suffix, original_url, overview, skip_indices, pages = row
+            title, filename, suffix, original_url, overview, skip_indices = row
+
+            # Pulling every page's full text (and, for a comic, every page's
+            # full image) back out of the database on every reopen was the
+            # other big driver of network transfer — for a long book, the
+            # vast majority of that text is for pages that may never
+            # actually get read this session. Pull only the lightweight
+            # bits every page needs up front (title, page number, whether
+            # it's skippable) and leave the bulky text/image data to be
+            # fetched later, only for the handful of pages actually opened
+            # (see ensure_pages_loaded). None here means "not cached yet,"
+            # same meaning as before.
+            cur.execute(
+                "SELECT jsonb_agg(elem - 'text' - 'image_data' ORDER BY (elem->>'index')::int) "
+                "FROM reading_progress, jsonb_array_elements(pages) AS elem "
+                "WHERE content_hash = %s",
+                (content_hash,),
+            )
+            pages_row = cur.fetchone()
+            pages = pages_row[0] if pages_row else None
 
             # The original file is only ever needed again for two things:
             # rendering PDF/comic page images (a plain text book never
@@ -349,10 +398,36 @@ def load_library_file(content_hash: str):
                 "original_url": original_url,
                 "overview": overview,
                 "skip_indices": skip_indices,  # already a parsed list (JSONB) — None means "not cached yet"
-                "pages": pages,                # already a parsed list (JSONB) — None means "not cached yet"
+                "pages": pages,                # metadata only (see above) — None means "not cached yet"
             }
     except Exception:
         return None
+    finally:
+        conn.close()
+
+
+def fetch_pages_range(content_hash: str, indices: list[int]) -> dict[int, dict]:
+    """Fetches the full data (text, and image_data for a comic) for just the
+    given page indices — never the whole book — so reading a handful of
+    pages only ever pulls those pages over the network, not all 4,000 of
+    them. Returns {index: {...full page dict...}}; a missing index just
+    means it couldn't be fetched (best-effort, same as everything else
+    here) and the caller's normal "page not available" handling applies."""
+    if not indices:
+        return {}
+    conn = get_db_connection()
+    if not conn:
+        return {}
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT elem FROM reading_progress, jsonb_array_elements(pages) AS elem "
+                "WHERE content_hash = %s AND (elem->>'index')::int = ANY(%s)",
+                (content_hash, indices),
+            )
+            return {elem["index"]: elem for (elem,) in cur.fetchall()}
+    except Exception:
+        return {}
     finally:
         conn.close()
 
@@ -1163,14 +1238,15 @@ async def build_content_from_bytes(
     content_hash = known_content_hash or hashlib.sha256(raw).hexdigest()
     saved = await asyncio.to_thread(get_saved_progress, content_hash)
     # raw is None exactly when the caller skipped pulling the original file
-    # back out of the database (a reopened text book whose pages are
-    # already cached, so the file itself is never needed for anything) —
-    # reconstruct an equivalent full-text view from the cached pages
-    # instead of the original bytes, for the "Open ↗" button.
+    # back out of the database (a reopened book whose pages are already
+    # cached, so the file itself is never needed for anything). The "Open
+    # ↗" button still needs the full text eventually, but — now that pages
+    # only carry their real text once actually read, not all up front —
+    # that has to be fetched on demand the moment someone actually taps
+    # Open, not reconstructed here from pages that mostly don't have their
+    # text loaded yet. /document handles that lazily; leave it unset here.
     if raw is not None:
         raw_text = raw.decode("utf-8", errors="ignore") if suffix in {".txt", ".md"} else None
-    elif suffix in {".txt", ".md"}:
-        raw_text = "\n\n".join(p["text"] for p in pages)
     else:
         raw_text = None
     remember_content(content_id, {
@@ -1438,8 +1514,14 @@ async def explain(req: ExplainRequest, request: Request):
         if idx < 0 or idx >= len(pages):
             raise HTTPException(400, "Invalid page index.")
 
+    # The previous page is read too (for context), so its text/image needs
+    # loading here as well, not just the pages actually being explained.
+    first_index = req.page_indices[0]
+    load_indices = list(req.page_indices) + ([first_index - 1] if first_index > 0 else [])
+    await ensure_pages_loaded(req.content_id, load_indices)
+
     group = [pages[idx] for idx in req.page_indices]
-    first_page, first_index = group[0], req.page_indices[0]
+    first_page = group[0]
 
     is_comic = bool(first_page.get("image_data"))
     if not is_comic and sum(len(p["text"].strip()) for p in group) < 80:
@@ -1614,8 +1696,13 @@ async def summarize(req: SummarizeRequest):
         if idx < 0 or idx >= len(pages):
             raise HTTPException(400, "Invalid page index.")
 
-    group = [pages[idx] for idx in req.page_indices]
     last_index = req.page_indices[-1]
+    # The next page's opening words are read below for the teaser, so its
+    # text needs loading here too, not just the pages being summarized.
+    load_indices = list(req.page_indices) + ([last_index + 1] if last_index + 1 < len(pages) else [])
+    await ensure_pages_loaded(req.content_id, load_indices)
+
+    group = [pages[idx] for idx in req.page_indices]
     current = req.current_summary.strip()
     lang_name = LANGUAGE_NAMES[normalize_language(req.language)]
 
@@ -1732,6 +1819,8 @@ async def skim(req: SkimRequest):
     for idx in req.page_indices:
         if idx < 0 or idx >= len(pages):
             raise HTTPException(400, "Invalid page index.")
+
+    await ensure_pages_loaded(req.content_id, req.page_indices)
 
     group = [pages[idx] for idx in req.page_indices]
     lang_name = LANGUAGE_NAMES[normalize_language(req.language)]
@@ -1906,6 +1995,12 @@ async def get_document(content_id: str):
         return PlainTextResponse(store["raw_text"])
 
     pages = store["pages"]
+    # Page 0's metadata alone doesn't say whether this is a comic — that
+    # lives in the image data, which a reopened book may not have loaded
+    # yet (see ensure_pages_loaded).
+    if pages:
+        await ensure_pages_loaded(content_id, [0])
+
     if pages and pages[0].get("image_data"):
         imgs = "".join(
             f'<img src="/page-image?content_id={content_id}&page_index={p["index"]}" '
@@ -1920,6 +2015,21 @@ async def get_document(content_id: str):
         )
         return HTMLResponse(html)
 
+    # A plain text book, reopened from the library — its pages carry only
+    # metadata until actually read (see ensure_pages_loaded), so raw_text
+    # was never built up front. Tapping "Open" is a deliberate "show me
+    # everything" action, so — unlike normal reading — it's fine to pull
+    # every page's text in one go here, just this once, and remember it for
+    # the rest of this session.
+    content_hash = store.get("content_hash")
+    if pages and content_hash:
+        all_indices = list(range(len(pages)))
+        await ensure_pages_loaded(content_id, all_indices, prefetch_ahead=0)
+        if all("text" in p for p in pages):
+            raw_text = "\n\n".join(p["text"] for p in pages)
+            store["raw_text"] = raw_text
+            return PlainTextResponse(raw_text)
+
     raise HTTPException(404, "No full document available for this content.")
 
 
@@ -1932,6 +2042,7 @@ async def get_page_image(content_id: str, page_index: int):
     pages = store["pages"]
     if page_index < 0 or page_index >= len(pages):
         raise HTTPException(400, "Invalid page index.")
+    await ensure_pages_loaded(content_id, [page_index])
     page = pages[page_index]
 
     if page.get("image_data"):
@@ -1965,6 +2076,7 @@ async def get_page_text(content_id: str, page_index: int):
     pages = store["pages"]
     if page_index < 0 or page_index >= len(pages):
         raise HTTPException(400, "Invalid page index.")
+    await ensure_pages_loaded(content_id, [page_index])
     return {"text": pages[page_index]["text"]}
 
 
