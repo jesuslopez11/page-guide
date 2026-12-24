@@ -68,7 +68,17 @@ def get_db_connection():
     if not DATABASE_URL:
         return None
     import psycopg2
-    return psycopg2.connect(DATABASE_URL)
+    try:
+        return psycopg2.connect(DATABASE_URL)
+    except Exception:
+        # The database being unreachable (quota exceeded, a brief outage,
+        # whatever) should degrade the same way "no database configured" at
+        # all does — every caller already treats None as "skip this,
+        # non-fatal." Without this, a connection failure here — including
+        # the one call that happens at startup, before the app can even
+        # begin serving requests — took the ENTIRE app down instead of just
+        # the database-backed features.
+        return None
 
 
 def ensure_progress_table():
